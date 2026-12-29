@@ -1,11 +1,14 @@
 """BIST taraması: her akşam aday hisseleri puanlar ve site/index.html üretir."""
 import html
 import json
+import math
 import os
 import re
+import struct
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+import zlib
 from datetime import datetime
 from email.utils import parsedate_to_datetime
 from zoneinfo import ZoneInfo
@@ -17,6 +20,9 @@ import yfinance as yf
 MALIYET = 0.004        # al + sat toplam komisyon ve fiyat kayması (%0,4 varsayım)
 MIN_CIRO = 50_000_000  # 20 günlük ortanca günlük işlem hacmi (TL)
 MIN_PUAN = 3           # 4 kuraldan en az kaçı sağlanmalı
+ENDEKS_KODU = "XU100.IS"
+GECMIS_DOSYA = "site/gecmis.json"
+MAX_GECMIS_GUN = 120
 TV_SCAN_URL = "https://scanner.tradingview.com/turkey/scan"
 USER_AGENT = "Mozilla/5.0"
 
@@ -109,6 +115,39 @@ def fiyatlar(kodlar):
             d = temizle(veri)
             if len(d) > 80:
                 yield parca[0][:-3], d
+
+
+def _tek_veri_duzelt(veri):
+    if isinstance(veri.columns, pd.MultiIndex):
+        if "Close" in veri.columns.get_level_values(0):
+            veri = veri.droplevel(1, axis=1)
+        elif "Close" in veri.columns.get_level_values(-1):
+            veri = veri.droplevel(0, axis=1)
+    return temizle(veri)
+
+
+def endeks_getirisi(son_gun):
+    """BIST 100 (XU100.IS) için vade bazında ileriye dönük getiri serileri."""
+    try:
+        ham = yf.download(ENDEKS_KODU, period="3y", auto_adjust=True, progress=False)
+        if ham is None or ham.empty:
+            print("BIST 100 (XU100.IS) verisi boş döndü.")
+            return {}
+        d = _tek_veri_duzelt(ham)
+        d = d[d.index <= son_gun]
+        if len(d) < 30:
+            print("BIST 100 (XU100.IS) verisi yetersiz.")
+            return {}
+        giris = d["Open"].shift(-1)
+        sonuc = {}
+        for n in VADELER:
+            cikis = d["Close"].shift(-n)
+            seri = (cikis / giris - 1 - MALIYET).replace([np.inf, -np.inf], np.nan).dropna()
+            sonuc[n] = seri
+        return sonuc
+    except Exception as hata:
+        print(f"BIST 100 (XU100.IS) alınamadı: {hata}")
+        return {}
 
 
 def _rsi_serisi(c, periyot=14):
@@ -333,6 +372,35 @@ RASYOLAR = [  # (TradingView alanı, ad, açıklama)
 ]
 
 
+def borc_ozkaynak_normalize(sonuc):
+    """TradingView debt_to_equity alanının oran mı yüzde mi geldiğini piyasa medyanıyla doğrular."""
+    pozitif = [
+        float(v["debt_to_equity"])
+        for v in sonuc.values()
+        if v.get("debt_to_equity") is not None
+        and isinstance(v.get("debt_to_equity"), (int, float))
+        and math.isfinite(v["debt_to_equity"])
+        and v["debt_to_equity"] > 0
+    ]
+    if len(pozitif) < 30:
+        notu = "Borç/Özkaynak birimi kontrol edilemedi (yetersiz örnek)."
+        print(notu)
+        return sonuc, notu
+    pozitif.sort()
+    n = len(pozitif)
+    medyan = pozitif[n // 2] if n % 2 else (pozitif[n // 2 - 1] + pozitif[n // 2]) / 2
+    if medyan > 10:
+        for v in sonuc.values():
+            de = v.get("debt_to_equity")
+            if de is not None and isinstance(de, (int, float)) and math.isfinite(de):
+                v["debt_to_equity"] = de / 100.0
+        notu = f"Borç/Özkaynak yüzde ölçeğinde algılandı, 100'e bölündü (ham medyan: {medyan:.1f})."
+    else:
+        notu = f"Borç/Özkaynak oran (katsayı) ölçeğinde doğrulandı (medyan: {medyan:.2f})."
+    print(notu)
+    return sonuc, notu
+
+
 def rasyolar():
     """Önce tek istekte dener; hata olursa alan alan çekerek kısmi veriyi korur."""
     alanlar = [alan for alan, _, _ in RASYOLAR]
@@ -341,7 +409,7 @@ def rasyolar():
         for x in _tv_tara(["name"] + alanlar):
             kod, *degerler = x["d"]
             sonuc[kod] = dict(zip(alanlar, degerler))
-        return sonuc
+        return borc_ozkaynak_normalize(sonuc)
     except Exception as hata:
         print(f"Toplu rasyo alınamadı, tek tek deneniyor: {hata}")
     for alan in alanlar:
@@ -350,7 +418,7 @@ def rasyolar():
                 sonuc.setdefault(x["d"][0], {})[alan] = x["d"][1]
         except Exception as hata:
             print(f"Rasyo alınamadı ({alan}): {hata}")
-    return sonuc
+    return borc_ozkaynak_normalize(sonuc)
 
 
 def teknik(d, s=None):
@@ -514,24 +582,35 @@ def yaris_tablosu(yaris, sinir):
     )
 
 
-def vade_tablosu(vade):
+def vade_tablosu(vade, xu_getiriler=None):
+    xu_getiriler = xu_getiriler or {}
+    xu_var = any(len(xu_getiriler.get(n, ())) > 0 for n in vade)
+    baslik_xu = "<th>BIST 100</th>" if xu_var else ""
     satirlar = ""
     for n, (sinyal, hepsi) in vade.items():
         if len(sinyal) == 0 or len(hepsi) == 0:
             continue
         ort, medyan, kiyas = sinyal.mean() * 100, sinyal.median() * 100, hepsi.mean() * 100
+        hucre_xu = ""
+        if xu_var:
+            xu_seri = xu_getiriler.get(n)
+            hucre_xu = f"<td>{xu_seri.mean() * 100:+.2f}</td>" if xu_seri is not None and len(xu_seri) else "<td>—</td>"
         satirlar += (
             f"<tr><td>{n} gün</td><td>{len(sinyal)}</td><td>%{(sinyal > 0).mean() * 100:.0f}</td>"
             f'<td class="{"art" if ort > 0 else "eks"}">{ort:+.2f}</td>'
-            f"<td>{medyan:+.2f}</td><td>{kiyas:+.2f}</td>"
+            f"<td>{medyan:+.2f}</td><td>{kiyas:+.2f}</td>{hucre_xu}"
             f'<td class="{"art" if ort > kiyas else "eks"}">{ort - kiyas:+.2f}</td></tr>'
         )
+    xu_not = (
+        " BIST 100 sütunu aynı vade için XU100.IS açılış-kapanış getirisidir (stop/hedef uygulanmadan)."
+        if xu_var else ""
+    )
     return (
         '<div class="r"><b>Kaç gün tutulsaydı?</b><div class="ts"><table><tr><th>Süre</th><th>İşlem</th><th>Kazanan</th>'
-        "<th>Ort. %</th><th>Medyan</th><th>Kuralsız</th><th>Fark</th></tr>" + satirlar +
+        f"<th>Ort. %</th><th>Medyan</th><th>Kuralsız</th>{baslik_xu}<th>Fark</th></tr>" + satirlar +
         "</table></div><small>Süre işlem günüdür. Komisyon düşülmüştür, hedef ve stop uygulanmıştır. "
         "Uzun sürede artı çıkması piyasanın genel yükselişinden olabilir; Fark sütununa bakın. "
-        "Taban kilitlenmelerinde stop emri daha kötü fiyattan gerçekleşebilir.</small></div>"
+        f"Taban kilitlenmelerinde stop emri daha kötü fiyattan gerçekleşebilir.{xu_not}</small></div>"
     )
 
 
@@ -555,15 +634,92 @@ document.getElementById('ara').addEventListener('submit', async e => {
 </script>"""
 
 
-def gunluk(veriler, hesaplar, son_gun, gun_sayisi=25):
-    """Son günlerin seçimlerini, o günkü yorumu ve sonrasında olanı listeler."""
+def gecmis_yukle(yol=GECMIS_DOSYA):
+    if not os.path.exists(yol):
+        return {}
+    try:
+        with open(yol, encoding="utf-8") as f:
+            veri = json.load(f)
+        return veri if isinstance(veri, dict) else {}
+    except Exception as hata:
+        print(f"Geçmiş kayıt okunamadı ({yol}): {hata}")
+        return {}
+
+
+def gecmis_kaydet(gecmis, son_gun, secilen, hesaplar, veriler, yol=GECMIS_DOSYA):
+    """Günün gerçek seçimlerini dondurarak JSON dosyasına ekler; eski günlere dokunmaz."""
+    gun_str = f"{son_gun:%Y-%m-%d}"
+    kayitlar = []
+    for a in secilen:
+        kod = a["kod"]
+        metin = " ".join(yorum(veriler[kod], hesaplar[kod])[:3])
+        kayitlar.append({
+            "kod": kod,
+            "puan": int(a["puan"]),
+            "kapanis": round(float(a["kapanis"]), 4),
+            "hedef": round(float(a["hedef"]), 4),
+            "stop": round(float(a["stop"]), 4),
+            "ozet": metin,
+        })
+    guncel = dict(gecmis)
+    guncel[gun_str] = kayitlar
+    sirali = dict(sorted(guncel.items(), reverse=True)[:MAX_GECMIS_GUN])
+    os.makedirs(os.path.dirname(yol) or ".", exist_ok=True)
+    with open(yol, "w", encoding="utf-8") as f:
+        json.dump(sirali, f, ensure_ascii=False, indent=2)
+    return sirali
+
+
+def _islem_ozeti(kapanis_gun, hedef, stop, sonra):
+    """Bir seçimin sonraki işlem günlerindeki sonucunu ve hedef/stop durumunu döner."""
+    if len(sonra) == 0:
+        return "<span>⏳ Sonuç henüz belli değil.</span>", None
+    giris = float(sonra["Open"].iloc[0])
+    if giris <= 0 or kapanis_gun <= 0:
+        return "<span>Veri yetersiz.</span>", None
+    ertesi = (float(sonra["Close"].iloc[0]) / kapanis_gun - 1) * 100
+    parcalar = [f'<b class="{"art" if ertesi > 0 else "eks"}">Ertesi gün {ertesi:+.1f}%</b>']
+    for n in (5, 10):
+        if len(sonra) >= n:
+            yuzde = (float(sonra["Close"].iloc[n - 1]) / giris - 1) * 100
+            parcalar.append(
+                f'<span class="{"art" if yuzde > 0 else "eks"}">{n}. gün {yuzde:+.1f}%</span>'
+            )
+        else:
+            parcalar.append(f"<span>⏳ {n}. gün bekleniyor</span>")
+    kapandi, durum = "", None
+    for no, (ac, yk, dk) in enumerate(sonra[["Open", "High", "Low"]].iloc[:10].to_numpy(), 1):
+        if ac >= hedef:
+            kapandi = f"🎯 {no}. gün hedef (açılışta %{(ac / giris - 1) * 100:+.1f})"
+            durum = "hedef"
+            break
+        if dk <= stop:
+            cikis = min(stop, ac)
+            kapandi = f"⛔ {no}. gün stop (%{(cikis / giris - 1) * 100:+.1f})"
+            durum = "stop"
+            break
+        if yk >= hedef:
+            kapandi = f"🎯 {no}. gün hedef (%{(hedef / giris - 1) * 100:+.1f})"
+            durum = "hedef"
+            break
+    if kapandi:
+        parcalar = [p for p in parcalar if "⏳" not in p] + [kapandi]
+    return " · ".join(parcalar), durum
+
+
+def gunluk(veriler, hesaplar, son_gun, gun_sayisi=25, haric_gunler=None):
+    """Kayıt öncesi günler için bugünkü kural ve verilerle yeniden hesaplanan liste."""
+    haric_gunler = haric_gunler or set()
     sayim = pd.Series([t for d in veriler.values() for t in d.index[-gun_sayisi * 3:]]).value_counts()
     gunler = sorted(
-        (t for t, n in sayim.items() if n >= len(veriler) * 0.5 and t <= son_gun),
+        (
+            t for t, n in sayim.items()
+            if n >= len(veriler) * 0.5 and t <= son_gun and f"{t:%Y-%m-%d}" not in haric_gunler
+        ),
         reverse=True,
     )[:gun_sayisi]
     bloklar = ""
-    for sira, gun in enumerate(gunler):
+    for gun in gunler:
         secim = []
         for kod, s in hesaplar.items():
             if gun in s.index and bool(s.at[gun, "likit"]) and int(s.at[gun, "puan"]) >= MIN_PUAN:
@@ -573,35 +729,7 @@ def gunluk(veriler, hesaplar, son_gun, gun_sayisi=25):
             d, s = veriler[kod], hesaplar[kod]
             i = d.index.get_loc(gun)
             sonra = d.iloc[i + 1:]
-            if len(sonra) == 0:
-                sonuc = "<span>⏳ Sonuç henüz belli değil.</span>"
-            else:
-                giris, stop, hedef = sonra["Open"].iloc[0], s.at[gun, "stop"], s.at[gun, "hedef"]
-                ertesi = (sonra["Close"].iloc[0] / d["Close"].iloc[i] - 1) * 100
-                parcalar = [f'<b class="{"art" if ertesi > 0 else "eks"}">Ertesi gün {ertesi:+.1f}%</b>']
-                for n in (5, 10):
-                    if len(sonra) >= n:
-                        yuzde = (sonra["Close"].iloc[n - 1] / giris - 1) * 100
-                        parcalar.append(
-                            f'<span class="{"art" if yuzde > 0 else "eks"}">{n}. gün {yuzde:+.1f}%</span>'
-                        )
-                    else:
-                        parcalar.append(f"<span>⏳ {n}. gün bekleniyor</span>")
-                kapandi = ""
-                for no, (ac, yk, dk) in enumerate(sonra[["Open", "High", "Low"]].iloc[:10].to_numpy(), 1):
-                    if ac >= hedef:
-                        kapandi = f"🎯 {no}. gün hedef (açılışta %{(ac / giris - 1) * 100:+.1f})"
-                        break
-                    if dk <= stop:
-                        cikis = min(stop, ac)
-                        kapandi = f"⛔ {no}. gün stop (%{(cikis / giris - 1) * 100:+.1f})"
-                        break
-                    if yk >= hedef:
-                        kapandi = f"🎯 {no}. gün hedef (%{(hedef / giris - 1) * 100:+.1f})"
-                        break
-                if kapandi:
-                    parcalar = [p for p in parcalar if "⏳" not in p] + [kapandi]
-                sonuc = " · ".join(parcalar)
+            sonuc, _ = _islem_ozeti(float(d["Close"].iloc[i]), float(s.at[gun, "hedef"]), float(s.at[gun, "stop"]), sonra)
             metin = " ".join(yorum(d.iloc[:i + 1], s.iloc[:i + 1])[:3])
             satirlar += (
                 f"<li><b>{html.escape(kod)}</b> · {puan}/4 · {d['Close'].iloc[i]:.2f} TL · "
@@ -609,13 +737,60 @@ def gunluk(veriler, hesaplar, son_gun, gun_sayisi=25):
                 f"<small>{metin}</small>{sonuc}</li>"
             )
         bloklar += (
-            f"<details{' open' if sira == 0 else ''}><summary>{gun:%d.%m.%Y} · {len(secim)} hisse"
-            f"</summary><ul>{satirlar or '<li>Koşulu sağlayan hisse yoktu.</li>'}</ul></details>"
+            f"<details><summary>{gun:%d.%m.%Y} · {len(secim)} hisse</summary>"
+            f"<ul>{satirlar or '<li>Koşulu sağlayan hisse yoktu.</li>'}</ul></details>"
+        )
+    return bloklar
+
+
+def defter_olustur(gecmis, veriler, hesaplar, son_gun, gun_sayisi=25):
+    """Gerçek kaydedilen günleri öncelikli gösterir; kayıt öncesi günleri ayrı katlar."""
+    kayitli_bloklar = ""
+    hedef_say = stop_say = 0
+    kayitli_gunler = sorted(gecmis.keys(), reverse=True)[:gun_sayisi]
+    for sira, gun_str in enumerate(kayitli_gunler):
+        gun_ts = pd.Timestamp(gun_str)
+        secim = gecmis[gun_str] or []
+        satirlar = ""
+        for k in secim:
+            kod = k["kod"]
+            if kod in veriler:
+                sonra = veriler[kod][veriler[kod].index > gun_ts]
+                sonuc, durum = _islem_ozeti(float(k["kapanis"]), float(k["hedef"]), float(k["stop"]), sonra)
+                if durum == "hedef":
+                    hedef_say += 1
+                elif durum == "stop":
+                    stop_say += 1
+            else:
+                sonuc = "<span>Güncel fiyat verisi yok.</span>"
+            satirlar += (
+                f"<li><b>{html.escape(kod)}</b> · {int(k['puan'])}/4 · {float(k['kapanis']):.2f} TL · "
+                f"🎯 {float(k['hedef']):.2f} · ⛔ {float(k['stop']):.2f}"
+                f"<small>{html.escape(k.get('ozet', ''))}</small>{sonuc}</li>"
+            )
+        kayitli_bloklar += (
+            f"<details{' open' if sira == 0 else ''}><summary>📌 {gun_ts:%d.%m.%Y} · {len(secim)} kayıtlı hisse"
+            f"</summary><ul>{satirlar or '<li>Bu gün koşulu sağlayan hisse yoktu.</li>'}</ul></details>"
+        )
+    ozet_satir = ""
+    if hedef_say + stop_say > 0:
+        ozet_satir = (
+            f'<p><small>Gerçek kayıtlarda kapanan <b>{hedef_say + stop_say}</b> işlemin '
+            f'<b>{hedef_say}</b> tanesi hedefe (🎯), <b>{stop_say}</b> tanesi stopa (⛔) ulaştı.</small></p>'
+        )
+    eski_bloklar = gunluk(veriler, hesaplar, son_gun, gun_sayisi=gun_sayisi, haric_gunler=set(gecmis.keys()))
+    eski_bolum = ""
+    if eski_bloklar:
+        eski_bolum = (
+            "<details><summary>↺ Kayıt öncesi günler (yeniden hesaplanan)</summary>"
+            "<small>Bu günler o akşam kaydedilmedi; bugünkü kural ve verilerle geriye dönük hesaplanır.</small>"
+            + eski_bloklar + "</details>"
         )
     return (
-        '<div class="r"><b>📅 Günlük yorum defteri</b><br><small>Her günün en yüksek puanlı 5 hissesi. '
-        "Ertesi gün: o günün kapanışına göre değişim. 5. ve 10. gün: ertesi açılışta alındığı varsayımıyla, "
-        "komisyonsuz. Geçmiş günler bugünkü kural ve verilerle yeniden hesaplanır.</small>" + bloklar + "</div>"
+        '<div class="r"><b>📅 Günlük yorum defteri</b><br><small>📌 işaretli günler tarama çalıştığı akşam '
+        '<code>site/gecmis.json</code> dosyasına dondurularak kaydedilir ve sonraki günlerle gerçek sonucu '
+        "izlenir. 5. ve 10. gün getirileri ertesi açılıştan, komisyonsuzdur.</small>"
+        + ozet_satir + kayitli_bloklar + eski_bolum + "</div>"
     )
 
 
@@ -668,7 +843,7 @@ def kart(sira, a):
 <div><small>Direnç (üst sınır)</small><b>{direnc:.2f}</b></div></div>
 {grafik(d)}
 <details><summary>Koşullar ne diyor?</summary><ul>{maddeler}</ul></details>
-<details><summary>Finansal rasyolar</summary>{tablo(temel(a.get('rasyo', {})))}{RASYO_NOTU}</details>
+<details><summary>Finansal rasyolar</summary>{tablo(temel(a.get('rasyo', {})))}{RASYO_NOTU}{f'<p><small>{html.escape(a["de_notu"])}</small></p>' if a.get('de_notu') else ''}</details>
 <details><summary>Teknik göstergeler</summary>{tablo(teknik(d, s))}</details>
 <details><summary>Grafik yorumu</summary><ul>{yorumlar}</ul></details>
 <details><summary>Haberler</summary><ul>{liste}</ul></details></article>"""
@@ -711,7 +886,104 @@ sekme();
 </script>"""
 
 
-def sayfa(adaylar, toplam_uyan, sinyal, hepsi, tarih, taranan, vade, arama, defter, yaris):
+def _segment_mesafe(px, py, x1, y1, x2, y2):
+    dx, dy = x2 - x1, y2 - y1
+    uzunluk2 = dx * dx + dy * dy
+    if uzunluk2 == 0:
+        return math.hypot(px - x1, py - y1)
+    t = max(0.0, min(1.0, ((px - x1) * dx + (py - y1) * dy) / uzunluk2))
+    return math.hypot(px - (x1 + t * dx), py - (y1 + t * dy))
+
+
+def _png_ikon_yaz(yol, boyut):
+    """Ek kütüphane olmadan anti-aliased RGBA PNG uygulama ikonu üretir."""
+    noktalar = [(0.20, 0.68), (0.38, 0.54), (0.54, 0.60), (0.78, 0.30)]
+    cubuklar = [
+        (0.20, 0.58, 0.30, 0.80, (30, 58, 95)),
+        (0.42, 0.48, 0.52, 0.80, (37, 99, 235)),
+        (0.64, 0.34, 0.74, 0.80, (37, 99, 235)),
+    ]
+    cizgi_kalinlik = 0.042
+    yumusak = 1.6 / boyut
+    ham = bytearray()
+    for iy in range(boyut):
+        ham.append(0)  # PNG filter type: None
+        py = (iy + 0.5) / boyut
+        for ix in range(boyut):
+            px = (ix + 0.5) / boyut
+            # Arka plan (maskable için tam yüzey, hafif dikey geçişli koyu lacivert)
+            r = 14 + py * 6
+            g = 20 + py * 8
+            b = 29 + py * 12
+            # Hafif yuvarlatılmış iç çerçeve
+            cx, cy = max(abs(px - 0.5) - 0.38, 0.0), max(abs(py - 0.5) - 0.38, 0.0)
+            kutu_d = math.hypot(cx, cy) - 0.08
+            if abs(kutu_d) < 0.008:
+                alfa = max(0.0, 1.0 - abs(kutu_d) / 0.008) * 0.65
+                r = r * (1 - alfa) + 38 * alfa
+                g = g * (1 - alfa) + 50 * alfa
+                b = b * (1 - alfa) + 65 * alfa
+            # Arka plan sütunları
+            for x1, y1, x2, y2, (cr, cg, cb) in cubuklar:
+                if x1 <= px <= x2 and y1 <= py <= y2:
+                    r = r * 0.45 + cr * 0.55
+                    g = g * 0.45 + cg * 0.55
+                    b = b * 0.45 + cb * 0.55
+            # Yükseliş çizgisi
+            d = min(
+                _segment_mesafe(px, py, *noktalar[i], *noktalar[i + 1])
+                for i in range(len(noktalar) - 1)
+            )
+            alfa_cizgi = max(0.0, min(1.0, (cizgi_kalinlik - d) / yumusak + 0.5))
+            # Uç nokta vurgusu
+            d_ok = math.hypot(px - noktalar[-1][0], py - noktalar[-1][1])
+            alfa_nokta = max(0.0, min(1.0, (0.068 - d_ok) / yumusak + 0.5))
+            alfa = max(alfa_cizgi, alfa_nokta)
+            if alfa > 0:
+                r = r * (1 - alfa) + 61 * alfa
+                g = g * (1 - alfa) + 220 * alfa
+                b = b * (1 - alfa) + 132 * alfa
+            ham.extend((int(r), int(g), int(b), 255))
+
+    def _parca(tip, veri):
+        return (
+            struct.pack(">I", len(veri))
+            + tip
+            + veri
+            + struct.pack(">I", zlib.crc32(tip + veri) & 0xFFFFFFFF)
+        )
+
+    ihdr = struct.pack(">IIBBBBB", boyut, boyut, 8, 6, 0, 0, 0)
+    png = b"\x89PNG\r\n\x1a\n" + _parca(b"IHDR", ihdr) + _parca(b"IDAT", zlib.compress(bytes(ham), 9)) + _parca(b"IEND", b"")
+    with open(yol, "wb") as f:
+        f.write(png)
+
+
+def ikon_olustur(dizin="site"):
+    """PWA ve tarayıcı için SVG + 192/512 PNG ikonları üretir."""
+    os.makedirs(dizin, exist_ok=True)
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">'
+        '<rect width="512" height="512" rx="96" fill="#121922"/>'
+        '<rect x="28" y="28" width="456" height="456" rx="76" fill="none" stroke="#263241" stroke-width="6"/>'
+        '<rect x="102" y="297" width="52" height="113" rx="10" fill="#1e3a5f" opacity="0.8"/>'
+        '<rect x="215" y="246" width="52" height="164" rx="10" fill="#2563eb" opacity="0.65"/>'
+        '<rect x="328" y="174" width="52" height="236" rx="10" fill="#2563eb" opacity="0.75"/>'
+        '<polyline points="102,348 195,276 276,307 399,154" fill="none" stroke="#3ddc84" '
+        'stroke-width="38" stroke-linecap="round" stroke-linejoin="round"/>'
+        '<circle cx="399" cy="154" r="32" fill="#3ddc84"/>'
+        "</svg>"
+    )
+    with open(os.path.join(dizin, "icon.svg"), "w", encoding="utf-8") as f:
+        f.write(svg)
+    for boyut in (192, 512):
+        _png_ikon_yaz(os.path.join(dizin, f"icon-{boyut}.png"), boyut)
+
+
+def sayfa(adaylar, toplam_uyan, sinyal, hepsi, tarih, taranan, vade, arama, defter, yaris, xu_getiriler=None):
+    xu_getiriler = xu_getiriler or {}
+    xu_10 = xu_getiriler.get(10, pd.Series(dtype=float))
+
     def ozet(x):
         if len(x) == 0:
             return "veri yok"
@@ -726,8 +998,15 @@ def sayfa(adaylar, toplam_uyan, sinyal, hepsi, tarih, taranan, vade, arama, deft
         baslik = "⚠️ Dikkat: Bu kural geçmişte para kaybettirdi. Listeye bakıp alım yapma."
     elif len(hepsi) and sinyal.mean() <= hepsi.mean():
         baslik = "⚠️ Bu kural artıda ama kuralsız alımdan daha kötü performans gösterdi."
+    elif len(xu_10) and sinyal.mean() <= xu_10.mean():
+        baslik = "⚠️ Bu kural artıda ama aynı vadede BIST 100'ün gerisinde kaldı."
     else:
-        baslik = "Kural geçmişte artıda ve kuralsız alımın üstünde, ama gelecek için garanti değil."
+        baslik = "Kural geçmişte artıda ve kıyasların üstünde, ama gelecek için garanti değil."
+
+    xu_satir = (
+        f"<br>BIST 100 (XU100): {ozet(xu_10)}"
+        if len(xu_10) else ""
+    )
 
     if adaylar:
         kartlar = "".join(kart(i, a) for i, a in enumerate(adaylar, 1))
@@ -747,11 +1026,13 @@ def sayfa(adaylar, toplam_uyan, sinyal, hepsi, tarih, taranan, vade, arama, deft
 <meta name="theme-color" content="#0b0f14">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="icon" type="image/svg+xml" href="icon.svg">
+<link rel="apple-touch-icon" href="icon-192.png">
 <link rel="manifest" href="manifest.json"><title>BIST Tarama</title>
 <style>{STIL}</style></head><body>
 <h1>📈 BIST Tarama</h1><small>Veri günü: {tarih} · {taranan} hisse tarandı · {toplam_uyan} hisse koşulu sağlıyor</small>
 <section id="liste">
-<div class="u"><b>{baslik}</b><br><br>10 gün tutulsaydı<br>Bu kural: {ozet(sinyal)}<br>Kuralsız alım: {ozet(hepsi)}</div>
+<div class="u"><b>{baslik}</b><br><br>10 gün tutulsaydı<br>Bu kural: {ozet(sinyal)}<br>Kuralsız alım: {ozet(hepsi)}{xu_satir}</div>
 <div class="r"><details style="border:0;margin:0;padding:0"><summary>Nasıl okunur?</summary><ul>
 <li><b>Puan çubuğu</b><small>Her yeşil parça sağlanan bir koşul (en az {MIN_PUAN}/4 gerekli). Yükselme ihtimali yüzdesi değildir.</small></li>
 <li><b>🎯 Hedef / ⛔ Stop</b><small>Kâr alınacak ve zararı kesilecek fiyat. Hissenin oynaklığından (ATR) hesaplanır; hedefe ulaşacağı anlamına gelmez. 10 günde ikisi de gelmezse kapanışta çıkılır.</small></li>
@@ -763,7 +1044,7 @@ Test yalnızca bugün işlem gören hisseleri kapsadığı için sonuçlar oldu�
 <section id="ara-sayfa">{arama}</section>
 <section id="defter">{defter}</section>
 <section id="testler">{yaris}
-{vade_tablosu(vade)}</section>
+{vade_tablosu(vade, xu_getiriler)}</section>
 <nav><a href="#liste">📋<span>Liste</span></a><a href="#ara-sayfa">🔍<span>Ara</span></a><a href="#defter">📅<span>Defter</span></a><a href="#testler">🏁<span>Testler</span></a></nav>
 {SEKME}</body></html>"""
 
@@ -785,6 +1066,8 @@ def main():
     gunler = pd.Series([d.index[-1] for d in veriler.values()])
     son_gun = gunler.mode().max()
     print("Son veri günü dağılımı:", gunler.value_counts().head().to_dict())
+
+    xu_getiriler = endeks_getirisi(son_gun)
 
     hesaplar = {}
     kural_sonuclari = {}
@@ -840,16 +1123,21 @@ def main():
     adaylar.sort(key=lambda x: (x["puan"], float(x["hacim"]) if pd.notna(x["hacim"]) else -1), reverse=True)
     toplam = len(adaylar)
     secilen = adaylar[:10]
-    oranlar = rasyolar()
+    oranlar, de_notu = rasyolar()
     for a in secilen:
         a["rasyo"] = oranlar.get(a["kod"], {})
+        a["de_notu"] = de_notu
         a["haber"] = haberler(a["kod"])
 
     tarih = f"{son_gun:%d.%m.%Y} (güncellendi {datetime.now(ZoneInfo('Europe/Istanbul')):%d.%m %H:%M})"
     os.makedirs("site/h", exist_ok=True)
+    ikon_olustur("site")
+    gecmis = gecmis_yukle(GECMIS_DOSYA)
+    gecmis = gecmis_kaydet(gecmis, son_gun, secilen, hesaplar, veriler, GECMIS_DOSYA)
+
     for kod, a in tum_kartlar.items():
         ek = "" if a["likit"] else '<p class="t">⚠️ İşlem hacmi düşük: alıp satmak zor olabilir.</p>'
-        kopya = dict(a, rasyo=oranlar.get(kod, {}), haber=a.get("haber", False))
+        kopya = dict(a, rasyo=oranlar.get(kod, {}), de_notu=de_notu, haber=a.get("haber", False))
         with open(f"site/h/{kod}.html", "w", encoding="utf-8") as f:
             f.write(ek + kart("🔍", kopya))
     with open("site/manifest.json", "w", encoding="utf-8") as f:
@@ -861,6 +1149,11 @@ def main():
                 "display": "standalone",
                 "background_color": "#0b0f14",
                 "theme_color": "#0b0f14",
+                "icons": [
+                    {"src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable"},
+                    {"src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"},
+                    {"src": "icon.svg", "sizes": "any", "type": "image/svg+xml"},
+                ],
             },
             f,
             ensure_ascii=False,
@@ -877,11 +1170,12 @@ def main():
                 len(veriler),
                 {n: (_birles(x), _birles(y)) for n, (x, y) in vadeler.items()},
                 ARAMA.replace("SECENEKLER", secenekler),
-                gunluk(veriler, hesaplar, son_gun),
+                defter_olustur(gecmis, veriler, hesaplar, son_gun),
                 yaris_tablosu(
                     {a: {n: (_birles(x), _birles(y)) for n, (x, y) in v.items()} for a, v in yaris.items()},
                     sinir,
                 ),
+                xu_getiriler=xu_getiriler,
             )
         )
     print(f"Tamam: {len(veriler)} hisse, {toplam} hisse koşulu sağlıyor")
