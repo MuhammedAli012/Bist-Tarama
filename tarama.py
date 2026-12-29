@@ -324,8 +324,8 @@ RASYO_NOTU = ("<p><small>Aralıklar genel kabullerdir, sektöre göre değişir.
 VADELER = (1, 3, 5, 10, 20)  # işlem günü
 
 
-def vade_testi(d, s):
-    """Ertesi gün açılışta al, N. günün kapanışında sat; stop görülürse erken çık."""
+def vade_getirileri(d, s):
+    """Her gün için: ertesi açılışta al, N. gün kapanışta sat; stop görülürse erken çık."""
     stop = s["stop"]
     giris = d["Open"].shift(-1)
     alinabilir = (giris < d["Close"] * 1.095) & (giris > stop) & s["likit"]
@@ -337,10 +337,55 @@ def vade_testi(d, s):
             acilis = d["Open"].shift(-k)
             satis = pd.Series(np.minimum(stop, acilis), index=d.index)  # boşlukla düşerse açılıştan
             cikis = cikis.mask(d["Low"].shift(-k) <= stop, satis)
-        getiri = cikis / giris - 1 - MALIYET
-        secim = alinabilir & tam
-        sonuc[n] = (getiri[secim & (s["puan"] >= MIN_PUAN)].dropna(), getiri[secim].dropna())
+        sonuc[n] = (cikis / giris - 1 - MALIYET)[alinabilir & tam].dropna()
     return sonuc
+
+
+def vade_testi(d, s):
+    return {n: (g[s["puan"].reindex(g.index) >= MIN_PUAN], g) for n, g in vade_getirileri(d, s).items()}
+
+
+def kurallar_listesi(d, s, genislik):
+    """Yarışacak kurallar: her biri gün gün True/False."""
+    c, o, v = d["Close"], d["Open"], d["Volume"]
+    o20, o50, o200 = c.rolling(20).mean(), c.rolling(50).mean(), c.rolling(200).mean()
+    fark = c.diff()
+    art = fark.clip(lower=0).ewm(alpha=1 / 14, adjust=False).mean()
+    az = (-fark.clip(upper=0)).ewm(alpha=1 / 14, adjust=False).mean()
+    rsi = 100 * art / (art + az)
+    hacim = v / v.shift().rolling(20).mean()
+    piyasa = genislik.reindex(d.index) > 0.5
+    return {
+        "Şu anki kural (3/4)": s["puan"] >= MIN_PUAN,
+        "Şu anki kural + piyasa güçlü": (s["puan"] >= MIN_PUAN) & piyasa,
+        "Düşen hissede tepki": (rsi < 35) & (c > o),
+        "Yükselişte geri çekilme": (c > o200) & (rsi < 45),
+        "Güçlü hacimli kırılım": (c > d["High"].shift().rolling(20).max()) & (hacim > 2) & (c > o50),
+        "Güçlü momentum": (c / c.shift(60) > 1.2) & (c > o20),
+    }
+
+
+def yaris_tablosu(yaris, sinir):
+    """Her kuralı eski dönem ve son 1 yıl için ayrı ayrı gösterir."""
+    govde = ""
+    for ad, vadeler in yaris.items():
+        hucreler, umut = "", True
+        for n in (5, 10):
+            x, hepsi = vadeler[n]
+            for donem in (lambda t: t.index < sinir, lambda t: t.index >= sinir):
+                a, b = x[donem(x)], hepsi[donem(hepsi)]
+                if len(a) < 30 or len(b) == 0:
+                    hucreler += "<td>—</td>"
+                    umut = False
+                    continue
+                ort = a.mean() * 100
+                umut = umut and ort > 0 and a.mean() > b.mean()
+                hucreler += f"<td class={'art' if ort > 0 else 'eks'}>{ort:+.2f}</td>"
+        govde += f"<tr><td>{'⭐ ' if umut else ''}{ad}</td>{hucreler}</tr>"
+    return ("<div class=r><b>🏁 Kural yarışı (ortalama %)</b><table><tr><th>Kural</th><th>5 gün eski</th>"
+            "<th>5 gün son yıl</th><th>10 gün eski</th><th>10 gün son yıl</th></tr>" + govde +
+            "</table><small>⭐ = dört sütunun hepsinde hem artıda hem kuralsız alımdan iyi. Yıldız yoksa hiçbir kural "
+            "güvenilir değil. Yıldız da garanti değildir: çok kural denenince biri şans eseri iyi çıkabilir.</small></div>")
 
 
 def vade_tablosu(vade):
@@ -376,7 +421,7 @@ document.getElementById('ara').addEventListener('submit', async e => {
 </script>"""
 
 
-def gunluk(veriler, son_gun, gun_sayisi=15):
+def gunluk(veriler, son_gun, gun_sayisi=25):
     """Son günlerin seçimlerini, o günkü yorumu ve sonrasında olanı listeler."""
     sayim = pd.Series([t for d in veriler.values() for t in d.index[-gun_sayisi * 3:]]).value_counts()
     gunler = sorted((t for t, n in sayim.items() if n >= len(veriler) * 0.5 and t <= son_gun),
@@ -397,11 +442,15 @@ def gunluk(veriler, son_gun, gun_sayisi=15):
                 sonuc = "<span>⏳ Sonuç henüz belli değil.</span>"
             else:
                 giris, stop = sonra["Open"].iloc[0], s.at[gun, "stop"]
-                ertesi = (sonra["Close"].iloc[0] / giris - 1) * 100
-                simdi = (sonra["Close"].iloc[-1] / giris - 1) * 100
-                sonuc = (f"<span class={'art' if ertesi > 0 else 'eks'}>Ertesi gün {ertesi:+.1f}%</span> · "
-                         f"<span class={'art' if simdi > 0 else 'eks'}>Bugüne kadar {simdi:+.1f}%</span>")
-                if (sonra["Low"] <= stop).any():
+                parcalar = []
+                for n in (5, 10):
+                    if len(sonra) >= n:
+                        yuzde = (sonra["Close"].iloc[n - 1] / giris - 1) * 100
+                        parcalar.append(f"<span class={'art' if yuzde > 0 else 'eks'}>{n}. gün {yuzde:+.1f}%</span>")
+                    else:
+                        parcalar.append(f"<span>⏳ {n}. gün bekleniyor</span>")
+                sonuc = " · ".join(parcalar)
+                if (sonra["Low"].iloc[:10] <= stop).any():
                     sonuc += " · ⛔ zarar-kes görüldü"
             metin = " ".join(yorum(d.iloc[:i + 1])[:3])
             satirlar += (f"<li><b>{html.escape(kod)}</b> · {puan}/4 · {d['Close'].iloc[i]:.2f} TL"
@@ -477,7 +526,7 @@ form{display:flex;gap:8px;margin-top:10px}input,button{font:inherit;border-radiu
 .t{background:#3b1418;border:1px solid #a3303a}"""
 
 
-def sayfa(adaylar, sinyal, hepsi, tarih, taranan, vade, arama, defter):
+def sayfa(adaylar, sinyal, hepsi, tarih, taranan, vade, arama, defter, yaris):
     def ozet(x):
         if len(x) == 0:
             return "veri yok"
@@ -493,9 +542,10 @@ def sayfa(adaylar, sinyal, hepsi, tarih, taranan, vade, arama, defter):
 <meta name=viewport content="width=device-width,initial-scale=1"><title>BIST Tarama</title>
 <style>{STIL}</style></head><body>
 <h1>📈 BIST Tarama</h1><small>Veri günü: {tarih} · {taranan} hisse tarandı</small>
-<div class=u><b>{baslik}</b><br><br>Bu kural: {ozet(sinyal)}<br>Kuralsız alım: {ozet(hepsi)}</div>
+<div class=u><b>{baslik}</b><br><br>10 gün tutulsaydı<br>Bu kural: {ozet(sinyal)}<br>Kuralsız alım: {ozet(hepsi)}</div>
 {arama}
 {defter}
+{yaris}
 {vade_tablosu(vade)}
 <div class=r><details style="border:0;margin:0;padding:0"><summary>Nasıl okunur?</summary><ul>
 <li><b>Puan çubuğu</b><small>Her yeşil parça sağlanan bir koşul. Yükselme ihtimali yüzdesi değildir.</small></li>
@@ -523,11 +573,24 @@ def main():
     adaylar, sinyaller, tumu = [], [], []
     vadeler = {n: ([], []) for n in VADELER}
     tum_kartlar = {}
+    # Piyasa genişliği: 50 günlük ortalamasının üstündeki hisselerin oranı
+    ustunde = pd.DataFrame({k: (d["Close"] > d["Close"].rolling(50).mean()).astype(float)
+                            for k, d in veriler.items()})
+    genislik = ustunde.mean(axis=1)
+    yaris = {}
+    sinir = son_gun - pd.DateOffset(years=1)
     for kod, d in veriler.items():
         s, kurallar = hesapla(d)
         a, b = gecmis_test(d, s)
         sinyaller.append(a)
         tumu.append(b)
+        getiriler = vade_getirileri(d, s)
+        for ad, maske in kurallar_listesi(d, s, genislik).items():
+            for n in (5, 10):
+                g = getiriler[n]
+                kova = yaris.setdefault(ad, {5: ([], []), 10: ([], [])})[n]
+                kova[0].append(g[maske.reindex(g.index).fillna(False).astype(bool)])
+                kova[1].append(g)
         for n, (x, y) in vade_testi(d, s).items():
             vadeler[n][0].append(x)
             vadeler[n][1].append(y)
@@ -552,10 +615,12 @@ def main():
         with open(f"site/h/{kod}.html", "w", encoding="utf-8") as f:
             f.write(ek + kart("🔍", kopya))
     with open("site/index.html", "w", encoding="utf-8") as f:
-        f.write(sayfa(secilen, pd.concat(sinyaller), pd.concat(tumu), tarih, len(veriler),
+        f.write(sayfa(secilen, pd.concat(vadeler[10][0]), pd.concat(vadeler[10][1]), tarih, len(veriler),
                      {n: (pd.concat(x), pd.concat(y)) for n, (x, y) in vadeler.items()},
                      ARAMA.replace("SECENEKLER", "".join(f"<option value={k}>" for k in sorted(tum_kartlar))),
-                     gunluk(veriler, son_gun)))
+                     gunluk(veriler, son_gun),
+                     yaris_tablosu({a: {n: (pd.concat(x), pd.concat(y)) for n, (x, y) in v.items()}
+                                    for a, v in yaris.items()}, sinir)))
     print(f"Tamam: {len(veriler)} hisse, {toplam} hisse koşulu sağlıyor")
 
 
