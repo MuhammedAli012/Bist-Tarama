@@ -376,6 +376,43 @@ document.getElementById('ara').addEventListener('submit', async e => {
 </script>"""
 
 
+def gunluk(veriler, son_gun, gun_sayisi=15):
+    """Son günlerin seçimlerini, o günkü yorumu ve sonrasında olanı listeler."""
+    sayim = pd.Series([t for d in veriler.values() for t in d.index[-gun_sayisi * 3:]]).value_counts()
+    gunler = sorted((t for t, n in sayim.items() if n >= len(veriler) * 0.5 and t <= son_gun),
+                    reverse=True)[:gun_sayisi]
+    hesap = {kod: hesapla(d)[0] for kod, d in veriler.items()}
+    bloklar = ""
+    for sira, gun in enumerate(gunler):
+        secim = []
+        for kod, s in hesap.items():
+            if gun in s.index and s.at[gun, "likit"] and s.at[gun, "puan"] >= MIN_PUAN:
+                secim.append((s.at[gun, "puan"], s.at[gun, "hacim"], kod))
+        satirlar = ""
+        for puan, _, kod in sorted(secim, reverse=True)[:5]:
+            d, s = veriler[kod], hesap[kod]
+            i = d.index.get_loc(gun)
+            sonra = d.iloc[i + 1:]
+            if len(sonra) == 0:
+                sonuc = "<span>⏳ Sonuç henüz belli değil.</span>"
+            else:
+                giris, stop = sonra["Open"].iloc[0], s.at[gun, "stop"]
+                ertesi = (sonra["Close"].iloc[0] / giris - 1) * 100
+                simdi = (sonra["Close"].iloc[-1] / giris - 1) * 100
+                sonuc = (f"<span class={'art' if ertesi > 0 else 'eks'}>Ertesi gün {ertesi:+.1f}%</span> · "
+                         f"<span class={'art' if simdi > 0 else 'eks'}>Bugüne kadar {simdi:+.1f}%</span>")
+                if (sonra["Low"] <= stop).any():
+                    sonuc += " · ⛔ zarar-kes görüldü"
+            metin = " ".join(yorum(d.iloc[:i + 1])[:3])
+            satirlar += (f"<li><b>{html.escape(kod)}</b> · {puan}/4 · {d['Close'].iloc[i]:.2f} TL"
+                         f"<small>{metin}</small>{sonuc}</li>")
+        bloklar += (f"<details{' open' if sira == 0 else ''}><summary>{gun:%d.%m.%Y} · {len(secim)} hisse"
+                    f"</summary><ul>{satirlar or '<li>Koşulu sağlayan hisse yoktu.</li>'}</ul></details>")
+    return ("<div class=r><b>📅 Günlük yorum defteri</b><br><small>Her günün en yüksek puanlı 5 hissesi. "
+            "Sonuçlar ertesi gün açılışta alındığı varsayımıyla, komisyonsuzdur. Geçmiş günler bugünkü "
+            "kural ve verilerle yeniden hesaplanır.</small>" + bloklar + "</div>")
+
+
 def kart(sira, a):
     d, kod = a["d"], html.escape(a["kod"])
     degisim = (d["Close"].iloc[-1] / d["Close"].iloc[-2] - 1) * 100
@@ -440,7 +477,7 @@ form{display:flex;gap:8px;margin-top:10px}input,button{font:inherit;border-radiu
 .t{background:#3b1418;border:1px solid #a3303a}"""
 
 
-def sayfa(adaylar, sinyal, hepsi, tarih, taranan, vade, arama):
+def sayfa(adaylar, sinyal, hepsi, tarih, taranan, vade, arama, defter):
     def ozet(x):
         if len(x) == 0:
             return "veri yok"
@@ -458,6 +495,7 @@ def sayfa(adaylar, sinyal, hepsi, tarih, taranan, vade, arama):
 <h1>📈 BIST Tarama</h1><small>Veri günü: {tarih} · {taranan} hisse tarandı</small>
 <div class=u><b>{baslik}</b><br><br>Bu kural: {ozet(sinyal)}<br>Kuralsız alım: {ozet(hepsi)}</div>
 {arama}
+{defter}
 {vade_tablosu(vade)}
 <div class=r><details style="border:0;margin:0;padding:0"><summary>Nasıl okunur?</summary><ul>
 <li><b>Puan çubuğu</b><small>Her yeşil parça sağlanan bir koşul. Yükselme ihtimali yüzdesi değildir.</small></li>
@@ -516,7 +554,8 @@ def main():
     with open("site/index.html", "w", encoding="utf-8") as f:
         f.write(sayfa(secilen, pd.concat(sinyaller), pd.concat(tumu), tarih, len(veriler),
                      {n: (pd.concat(x), pd.concat(y)) for n, (x, y) in vadeler.items()},
-                     ARAMA.replace("SECENEKLER", "".join(f"<option value={k}>" for k in sorted(tum_kartlar)))))
+                     ARAMA.replace("SECENEKLER", "".join(f"<option value={k}>" for k in sorted(tum_kartlar))),
+                     gunluk(veriler, son_gun)))
     print(f"Tamam: {len(veriler)} hisse, {toplam} hisse koşulu sağlıyor")
 
 
