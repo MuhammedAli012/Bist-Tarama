@@ -1,0 +1,27 @@
+name: BIST Tarama
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 16 * * 1-5"   # hafta içi 19:17 (Türkiye)
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+jobs:
+  tarama:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.yayin.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install yfinance tradingview-screener pandas numpy
+      - run: python tarama.py
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: yayin
+        uses: actions/deploy-pages@v4
