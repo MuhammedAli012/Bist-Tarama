@@ -92,6 +92,7 @@ def hesapla(d):
     sonuc["puan"] = kurallar.sum(axis=1)
     sonuc["kapanis"] = c
     sonuc["stop"] = c - 1.5 * atr
+    sonuc["hedef"] = c + 3 * atr  # stop mesafesinin 2 katı
     sonuc["hacim"] = hacim
     sonuc["likit"] = (c * v).rolling(20).median() >= MIN_CIRO
     return sonuc, kurallar
@@ -325,18 +326,21 @@ VADELER = (1, 3, 5, 10, 20)  # işlem günü
 
 
 def vade_getirileri(d, s):
-    """Her gün için: ertesi açılışta al, N. gün kapanışta sat; stop görülürse erken çık."""
-    stop = s["stop"]
+    """Her gün için: ertesi açılışta al, N. gün kapanışta sat; hedef veya stop görülürse erken çık."""
+    stop, hedef = s["stop"], s["hedef"]
     giris = d["Open"].shift(-1)
-    alinabilir = (giris < d["Close"] * 1.095) & (giris > stop) & s["likit"]
+    alinabilir = (giris < d["Close"] * 1.095) & (giris > stop) & (giris < hedef) & s["likit"]
     sonuc = {}
     for n in VADELER:
         cikis = d["Close"].shift(-n)
         tam = cikis.notna()  # vadesi henüz dolmayan işlemler sayılmaz
-        for k in range(n, 0, -1):  # sondan başa: ilk stop günü geçerli olur
+        for k in range(n, 0, -1):  # sondan başa: ilk hedef/stop günü geçerli olur
             acilis = d["Open"].shift(-k)
             satis = pd.Series(np.minimum(stop, acilis), index=d.index)  # boşlukla düşerse açılıştan
-            cikis = cikis.mask(d["Low"].shift(-k) <= stop, satis)
+            kar = pd.Series(np.maximum(hedef, acilis), index=d.index)
+            cikis = cikis.mask(d["High"].shift(-k) >= hedef, kar)
+            cikis = cikis.mask(d["Low"].shift(-k) <= stop, satis)  # aynı gün ikisi de varsa stop say
+            cikis = cikis.mask(acilis >= hedef, acilis)  # hedefin üstünde açıldıysa önce o gerçekleşir
         sonuc[n] = (cikis / giris - 1 - MALIYET)[alinabilir & tam].dropna()
     return sonuc
 
@@ -399,7 +403,7 @@ def vade_tablosu(vade):
                      f"<td class={'art' if ort > kiyas else 'eks'}>{ort - kiyas:+.2f}</td></tr>")
     return ("<div class=r><b>Kaç gün tutulsaydı?</b><table><tr><th>Süre</th><th>Kazanan</th>"
             "<th>Ortalama %</th><th>Kuralsız %</th><th>Fark</th></tr>" + satirlar +
-            "</table><small>Süre işlem günüdür. Komisyon düşülmüştür, zarar-kes uygulanmıştır. "
+            "</table><small>Süre işlem günüdür. Komisyon düşülmüştür, hedef ve stop uygulanmıştır. "
             "Uzun sürede artı çıkması piyasanın genel yükselişinden olabilir; Fark sütununa bakın.</small></div>")
 
 
@@ -450,10 +454,18 @@ def gunluk(veriler, son_gun, gun_sayisi=25):
                     else:
                         parcalar.append(f"<span>⏳ {n}. gün bekleniyor</span>")
                 sonuc = " · ".join(parcalar)
-                if (sonra["Low"].iloc[:10] <= stop).any():
-                    sonuc += " · ⛔ zarar-kes görüldü"
+                for no, (ac, yk, dk) in enumerate(sonra[["Open", "High", "Low"]].iloc[:10].to_numpy(), 1):
+                    if ac >= s.at[gun, "hedef"]:
+                        sonuc += f" · 🎯 {no}. gün hedef geldi"
+                        break
+                    if dk <= stop:
+                        sonuc += f" · ⛔ {no}. gün stop oldu"
+                        break
+                    if yk >= s.at[gun, "hedef"]:
+                        sonuc += f" · 🎯 {no}. gün hedef geldi"
+                        break
             metin = " ".join(yorum(d.iloc[:i + 1])[:3])
-            satirlar += (f"<li><b>{html.escape(kod)}</b> · {puan}/4 · {d['Close'].iloc[i]:.2f} TL"
+            satirlar += (f"<li><b>{html.escape(kod)}</b> · {puan}/4 · {d['Close'].iloc[i]:.2f} TL · 🎯 {s.at[gun, 'hedef']:.2f} · ⛔ {s.at[gun, 'stop']:.2f}"
                          f"<small>{metin}</small>{sonuc}</li>")
         bloklar += (f"<details{' open' if sira == 0 else ''}><summary>{gun:%d.%m.%Y} · {len(secim)} hisse"
                     f"</summary><ul>{satirlar or '<li>Koşulu sağlayan hisse yoktu.</li>'}</ul></details>")
@@ -466,6 +478,8 @@ def kart(sira, a):
     d, kod = a["d"], html.escape(a["kod"])
     degisim = (d["Close"].iloc[-1] / d["Close"].iloc[-2] - 1) * 100
     destek, direnc = d["Low"].iloc[-21:-1].min(), d["High"].iloc[-21:-1].max()
+    hedef_yuzde = (a["hedef"] / a["kapanis"] - 1) * 100
+    stop_yuzde = (a["stop"] / a["kapanis"] - 1) * 100
     saglanan = [n for n in ACIKLAMA if n in a["nedenler"]]
     eksik = [n for n in ACIKLAMA if n not in a["nedenler"]]
     ozet = f"4 koşuldan <b>{a['puan']}</b> tanesi sağlanıyor."
@@ -494,7 +508,8 @@ def kart(sira, a):
 <div class=f><b>{a['kapanis']:.2f} TL</b><span class={'art' if degisim >= 0 else 'eks'}>{degisim:+.2f}% · {a['gun']}</span></div></header>
 <div class=cubuk>{''.join(f"<i class={'d' if i < a['puan'] else 'b'}></i>" for i in range(4))}</div>
 <p>{ozet}</p>{tehlike}
-<div class=sv><div><small>Zarar-kes</small><b>{a['stop']:.2f}</b></div>
+<div class=sv><div><small>🎯 Hedef ({hedef_yuzde:+.1f}%)</small><b class=art>{a['hedef']:.2f}</b></div>
+<div><small>⛔ Stop ({stop_yuzde:+.1f}%)</small><b class=eks>{a['stop']:.2f}</b></div>
 <div><small>Destek (alt sınır)</small><b>{destek:.2f}</b></div>
 <div><small>Direnç (üst sınır)</small><b>{direnc:.2f}</b></div></div>
 {grafik(d)}
@@ -514,7 +529,7 @@ header{display:flex;align-items:center;gap:10px}h2{margin:0;font-size:22px}
 .f{margin-left:auto;text-align:right;display:flex;flex-direction:column}.f b{font-size:20px}
 .f span{font-size:13px}.art{color:#3ddc84}.eks{color:#ff6b6b}
 .cubuk{display:flex;gap:5px;margin-top:12px}.cubuk i{flex:1;height:8px;border-radius:9px}.d{background:#3ddc84}.b{background:#2d3a47}
-.sv{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:10px 0}
+.sv{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin:10px 0}
 .sv div{background:#0f151d;border-radius:10px;padding:8px;display:flex;flex-direction:column;justify-content:space-between}.sv small{font-size:11px}
 details{border-top:1px solid #263241;padding:10px 0 0;margin-top:10px}summary{cursor:pointer;font-weight:600}
 ul{padding:0;list-style:none}li{margin:10px 0;font-size:14px}li small{display:block}
@@ -549,7 +564,7 @@ def sayfa(adaylar, sinyal, hepsi, tarih, taranan, vade, arama, defter, yaris):
 {vade_tablosu(vade)}
 <div class=r><details style="border:0;margin:0;padding:0"><summary>Nasıl okunur?</summary><ul>
 <li><b>Puan çubuğu</b><small>Her yeşil parça sağlanan bir koşul. Yükselme ihtimali yüzdesi değildir.</small></li>
-<li><b>Zarar-kes</b><small>Fiyat buraya düşerse zararı büyütmeden çıkılacak seviye.</small></li>
+<li><b>🎯 Hedef / ⛔ Stop</b><small>Kâr alınacak ve zararı kesilecek fiyat. Hissenin oynaklığından hesaplanır; hedefe ulaşacağı anlamına gelmez. 10 günde ikisi de gelmezse kapanışta çıkılır.</small></li>
 <li><b>Destek / Direnç</b><small>Son 20 günün en düşük ve en yüksek fiyatı.</small></li>
 <li><b>Haber işaretleri</b><small>🟢 olumlu, 🔴 olumsuz, ⚪ belirsiz. Otomatiktir, yanılabilir.</small></li></ul></details></div>
 {kartlar}
@@ -596,7 +611,7 @@ def main():
             vadeler[n][1].append(y)
         son = s.iloc[-1]
         tum_kartlar[kod] = bilgi = (dict(kod=kod, puan=int(son["puan"]), d=d, kapanis=son["kapanis"], gun=f"{d.index[-1]:%d.%m}",
-                                stop=son["stop"], hacim=son["hacim"],
+                                stop=son["stop"], hedef=son["hedef"], hacim=son["hacim"],
                                 nedenler=[n for n, var in kurallar.iloc[-1].items() if var], likit=bool(son["likit"])))
         if d.index[-1] >= son_gun and son["likit"]:
             adaylar.append(bilgi)
