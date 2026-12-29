@@ -200,49 +200,94 @@ def yorum(d):
     return cumleler
 
 
+ACIKLAMA = {
+    "Yükselen trend": ("Fiyat yukarı yönde mi?", "Fiyat 20 günlük, o da 50 günlük ortalamanın üstünde olmalı."),
+    "Hacim artışı": ("Hisseye ilgi arttı mı?", "Günlük işlem, 20 günlük ortalamanın 1,5 katını geçmeli."),
+    "RSI 50-70": ("Alıcılar güçlü mü, aşırıya kaçmadan?", "Güç göstergesi (RSI) 50 ile 70 arasında olmalı."),
+    "20 günün zirvesi aşıldı": ("Yeni bir tepe yaptı mı?", "Kapanış, önceki 20 günün en yükseğini geçmeli."),
+}
+
+
 def kart(sira, a):
-    if a["haber"] is None:
+    d, kod = a["d"], html.escape(a["kod"])
+    degisim = (d["Close"].iloc[-1] / d["Close"].iloc[-2] - 1) * 100
+    destek, direnc = d["Low"].iloc[-21:-1].min(), d["High"].iloc[-21:-1].max()
+    saglanan = [n for n in ACIKLAMA if n in a["nedenler"]]
+    eksik = [n for n in ACIKLAMA if n not in a["nedenler"]]
+    ozet = f"4 koşuldan <b>{a['puan']}</b> tanesi sağlanıyor."
+    if eksik:
+        ozet += " Eksik: " + ", ".join(eksik) + "."
+    maddeler = "".join(
+        f"<li class={'e' if n in saglanan else 'h'}><b>{'✅' if n in saglanan else '❌'} {ACIKLAMA[n][0]}</b>"
+        f"<small>{ACIKLAMA[n][1]}</small></li>" for n in ACIKLAMA)
+
+    haber = a["haber"]
+    tehlike = ""
+    if haber and any(re.search("tedbir|brüt takas|yasağ|yasak", b.replace("İ", "i").lower()) for b, _, _ in haber):
+        tehlike = "<p class=t>⚠️ Haberlerde borsa tedbiri veya kısıtlama geçiyor. Riski yüksek.</p>"
+    if haber is None:
         liste = "<li>Haberler alınamadı.</li>"
     else:
         liste = "".join(
             f"<li>{etiket(b)} <a href='{html.escape(l)}'>{html.escape(b)}</a> <small>{t}</small></li>"
-            for b, l, t in a["haber"]) or "<li>Son 7 günde hisse kodunu içeren başlık bulunamadı.</li>"
-    durum = "Koşulu sağlıyor" if a["puan"] >= MIN_PUAN else "Zayıf aday"
-    nedenler = "".join(f"<span>{html.escape(n)}</span>" for n in a["nedenler"]) or "<span>Kural yok</span>"
-    return (f"<div class=k><h2>{sira}. {html.escape(a['kod'])} <small>{a['puan']}/4 · {durum}</small></h2>"
-            f"<p><b>{a['kapanis']:.2f} TL</b> ({a['gun']}) · Zarar-kes {a['stop']:.2f} TL</p>"
-            f"<p class=n>{nedenler}</p>{grafik(a['d'])}"
-            f"<h3>Grafik yorumu</h3><ul>{''.join(f'<li>{x}</li>' for x in yorum(a['d']))}</ul>"
-            f"<h3>Haberler</h3><ul>{liste}</ul></div>")
+            for b, l, t in haber) or "<li>Son 7 günde bu hisse için başlık bulunamadı.</li>"
+    yorumlar = "".join(f"<li>{x}</li>" for x in yorum(d))
+
+    return f"""<article><header><span class=no>{sira}</span><h2>{kod}</h2>
+<div class=f><b>{a['kapanis']:.2f} TL</b><span class={'art' if degisim >= 0 else 'eks'}>{degisim:+.2f}% · {a['gun']}</span></div></header>
+<div class=cubuk>{''.join(f"<i class={'d' if i < a['puan'] else 'b'}></i>" for i in range(4))}</div>
+<p>{ozet}</p>{tehlike}
+<div class=sv><div><small>Zarar-kes</small><b>{a['stop']:.2f}</b></div>
+<div><small>Destek (alt sınır)</small><b>{destek:.2f}</b></div>
+<div><small>Direnç (üst sınır)</small><b>{direnc:.2f}</b></div></div>
+{grafik(d)}
+<details><summary>Koşullar ne diyor?</summary><ul>{maddeler}</ul></details>
+<details><summary>Grafik yorumu</summary><ul>{yorumlar}</ul></details>
+<details><summary>Haberler</summary><ul>{liste}</ul></details></article>"""
+
+
+STIL = """:root{color-scheme:dark}*{box-sizing:border-box}
+body{font-family:system-ui,sans-serif;max-width:640px;margin:auto;padding:16px;background:#0b0f14;color:#e7e9ea;line-height:1.45}
+h1{margin:4px 0;font-size:28px}a{color:#6cb6ff;text-decoration:none}small{color:#8b98a5}
+article,.r{background:#161d26;border:1px solid #263241;border-radius:18px;padding:16px;margin:16px 0}
+header{display:flex;align-items:center;gap:10px}h2{margin:0;font-size:22px}
+.no{background:#2563eb;border-radius:50%;width:28px;height:28px;display:grid;place-items:center;font-size:14px}
+.f{margin-left:auto;text-align:right;display:flex;flex-direction:column}.f b{font-size:20px}
+.f span{font-size:13px}.art{color:#3ddc84}.eks{color:#ff6b6b}
+.cubuk{display:flex;gap:5px;margin-top:12px}.cubuk i{flex:1;height:8px;border-radius:9px}.d{background:#3ddc84}.b{background:#2d3a47}
+.sv{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:10px 0}
+.sv div{background:#0f151d;border-radius:10px;padding:8px;display:flex;flex-direction:column;justify-content:space-between}.sv small{font-size:11px}
+details{border-top:1px solid #263241;padding:10px 0 0;margin-top:10px}summary{cursor:pointer;font-weight:600}
+ul{padding:0;list-style:none}li{margin:10px 0;font-size:14px}li small{display:block}
+.u,.t{padding:12px;border-radius:12px;font-size:14px}.u{background:#3a2e0b;border:1px solid #a37f12;color:#ffe7a3}
+.t{background:#3b1418;border:1px solid #a3303a}"""
 
 
 def sayfa(adaylar, sinyal, hepsi, tarih, taranan):
     def ozet(x):
         if len(x) == 0:
             return "veri yok"
-        return f"{len(x)} işlem, kazanan %{(x > 0).mean() * 100:.0f}, işlem başı ortalama %{x.mean() * 100:+.2f}"
+        return f"her 100 işlemde kazanan {(x > 0).mean() * 100:.0f}, işlem başı ortalama %{x.mean() * 100:+.2f}"
 
     if len(sinyal) and sinyal.mean() > 0:
-        uyari = "Kural geçmişte maliyet sonrası artıda. Bu, gelecekte de öyle olacağını göstermez."
+        baslik = "Kural geçmişte artıda, ama gelecek için garanti değil."
     else:
-        uyari = "DİKKAT: Kural geçmişte maliyet sonrası kazandırmadı. Bu listeye göre para yatırmayın."
+        baslik = "⚠️ Dikkat: Bu kural geçmişte para kaybettirdi. Listeye bakıp alım yapma."
+    kartlar = "".join(kart(i, a) for i, a in enumerate(adaylar, 1)) or "<p>Gösterilecek hisse yok.</p>"
 
-    satirlar = "".join(kart(i, a) for i, a in enumerate(adaylar, 1)) or "<p>Gösterilecek hisse yok.</p>"
-
-    return f"""<!doctype html><html lang=tr><meta charset=utf-8>
+    return f"""<!doctype html><html lang=tr><head><meta charset=utf-8>
 <meta name=viewport content="width=device-width,initial-scale=1"><title>BIST Tarama</title>
-<style>body{{font-family:system-ui;max-width:640px;margin:auto;padding:16px;background:#0f1419;color:#e7e9ea}}
-a{{color:#6cb6ff;text-decoration:none}}
-.k{{background:#1c232b;border-radius:14px;padding:2px 16px 6px;margin:14px 0}}
-.n span{{display:inline-block;background:#2d3a47;border-radius:99px;padding:3px 10px;margin:2px;font-size:13px}}
-ul{{padding:0;list-style:none}}li{{margin:8px 0;font-size:14px}}
-.u{{background:#fff3cd;color:#000;padding:12px;border-radius:10px}}</style>
-<h1>BIST Tarama</h1><p>Veri günü: {tarih} · Taranan: {taranan} hisse</p>
-<p class=u>{uyari}<br><br>Kural: {ozet(sinyal)}<br>Kıyas (tüm likit hisseler): {ozet(hepsi)}</p>
-<p>İzleme listesi (al emri değil). Haber işaretleri: 🟢 olumlu, 🔴 olumsuz, ⚪ belirsiz. Otomatik kelime eşleştirmesidir, yanılabilir; puana dahil değildir.</p>
-{satirlar}
+<style>{STIL}</style></head><body>
+<h1>📈 BIST Tarama</h1><small>Veri günü: {tarih} · {taranan} hisse tarandı</small>
+<div class=u><b>{baslik}</b><br><br>Bu kural: {ozet(sinyal)}<br>Kuralsız alım: {ozet(hepsi)}</div>
+<div class=r><details style="border:0;margin:0;padding:0"><summary>Nasıl okunur?</summary><ul>
+<li><b>Puan çubuğu</b><small>Her yeşil parça sağlanan bir koşul. Yükselme ihtimali yüzdesi değildir.</small></li>
+<li><b>Zarar-kes</b><small>Fiyat buraya düşerse zararı büyütmeden çıkılacak seviye.</small></li>
+<li><b>Destek / Direnç</b><small>Son 20 günün en düşük ve en yüksek fiyatı.</small></li>
+<li><b>Haber işaretleri</b><small>🟢 olumlu, 🔴 olumsuz, ⚪ belirsiz. Otomatiktir, yanılabilir.</small></li></ul></details></div>
+{kartlar}
 <p><small>Yatırım tavsiyesi değildir. Veriler ücretsiz kaynaklardan gelir, hatalı veya eksik olabilir.
-Test yalnızca bugün işlem gören hisseleri kapsadığı için sonuçlar olduğundan iyi görünebilir.</small></p></html>"""
+Test yalnızca bugün işlem gören hisseleri kapsadığı için sonuçlar olduğundan iyi görünebilir.</small></p></body></html>"""
 
 
 def main():
