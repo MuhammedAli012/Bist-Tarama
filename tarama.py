@@ -114,7 +114,7 @@ def kart(sira, a):
     durum = "Koşulu sağlıyor" if a["puan"] >= MIN_PUAN else "Zayıf aday"
     nedenler = "".join(f"<span>{html.escape(n)}</span>" for n in a["nedenler"]) or "<span>Kural yok</span>"
     return (f"<div class=k><h2>{sira}. {html.escape(a['kod'])} <small>{a['puan']}/4 · {durum}</small></h2>"
-            f"<p><b>{a['kapanis']:.2f} TL</b> · Zarar-kes {a['stop']:.2f} TL</p>"
+            f"<p><b>{a['kapanis']:.2f} TL</b> ({a['gun']}) · Zarar-kes {a['stop']:.2f} TL</p>"
             f"<p class=n>{nedenler}</p><ul>{liste}</ul></div>")
 
 
@@ -152,7 +152,10 @@ def main():
     veriler = dict(fiyatlar(kodlar))
     if len(veriler) < len(kodlar) * 0.5:
         raise SystemExit(f"Verinin çoğu inmedi ({len(veriler)}/{len(kodlar)}). Daha sonra tekrar çalıştırın.")
-    son_gun = max(d.index[-1] for d in veriler.values())
+    # Kaynak bazen birkaç hisseye fazladan gün ekliyor; çoğunluğun son gününü esas al.
+    gunler = pd.Series([d.index[-1] for d in veriler.values()])
+    son_gun = gunler.mode().max()
+    print("Son veri günü dağılımı:", gunler.value_counts().head().to_dict())
     adaylar, sinyaller, tumu = [], [], []
     for kod, d in veriler.items():
         s, kurallar = hesapla(d)
@@ -160,8 +163,8 @@ def main():
         sinyaller.append(a)
         tumu.append(b)
         son = s.iloc[-1]
-        if d.index[-1] == son_gun and son["likit"]:
-            adaylar.append(dict(kod=kod, puan=int(son["puan"]), kapanis=son["kapanis"],
+        if d.index[-1] >= son_gun and son["likit"]:
+            adaylar.append(dict(kod=kod, puan=int(son["puan"]), kapanis=son["kapanis"], gun=f"{d.index[-1]:%d.%m}",
                                 stop=son["stop"], hacim=son["hacim"],
                                 nedenler=[n for n, var in kurallar.iloc[-1].items() if var]))
     adaylar.sort(key=lambda x: (x["puan"], x["hacim"]), reverse=True)
