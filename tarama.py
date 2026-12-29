@@ -274,6 +274,61 @@ def temel(r):
     return [(ad, "—" if r.get(alan) is None else f"{r[alan]:.2f}", ac) for alan, ad, ac in RASYOLAR]
 
 
+VADELER = (1, 3, 5, 10, 20)  # işlem günü
+
+
+def vade_testi(d, s):
+    """Ertesi gün açılışta al, N. günün kapanışında sat; stop görülürse erken çık."""
+    stop = s["stop"]
+    giris = d["Open"].shift(-1)
+    alinabilir = (giris < d["Close"] * 1.095) & (giris > stop) & s["likit"]
+    sonuc = {}
+    for n in VADELER:
+        cikis = d["Close"].shift(-n)
+        tam = cikis.notna()  # vadesi henüz dolmayan işlemler sayılmaz
+        for k in range(n, 0, -1):  # sondan başa: ilk stop günü geçerli olur
+            acilis = d["Open"].shift(-k)
+            satis = pd.Series(np.minimum(stop, acilis), index=d.index)  # boşlukla düşerse açılıştan
+            cikis = cikis.mask(d["Low"].shift(-k) <= stop, satis)
+        getiri = cikis / giris - 1 - MALIYET
+        secim = alinabilir & tam
+        sonuc[n] = (getiri[secim & (s["puan"] >= MIN_PUAN)].dropna(), getiri[secim].dropna())
+    return sonuc
+
+
+def vade_tablosu(vade):
+    satirlar = ""
+    for n, (sinyal, hepsi) in vade.items():
+        if len(sinyal) == 0 or len(hepsi) == 0:
+            continue
+        ort, kiyas = sinyal.mean() * 100, hepsi.mean() * 100
+        satirlar += (f"<tr><td>{n} gün</td><td>%{(sinyal > 0).mean() * 100:.0f}</td>"
+                     f"<td class={'art' if ort > 0 else 'eks'}>{ort:+.2f}</td><td>{kiyas:+.2f}</td>"
+                     f"<td class={'art' if ort > kiyas else 'eks'}>{ort - kiyas:+.2f}</td></tr>")
+    return ("<div class=r><b>Kaç gün tutulsaydı?</b><table><tr><th>Süre</th><th>Kazanan</th>"
+            "<th>Ortalama %</th><th>Kuralsız %</th><th>Fark</th></tr>" + satirlar +
+            "</table><small>Süre işlem günüdür. Komisyon düşülmüştür, zarar-kes uygulanmıştır. "
+            "Uzun sürede artı çıkması piyasanın genel yükselişinden olabilir; Fark sütununa bakın.</small></div>")
+
+
+ARAMA = """<div class=r><b>🔍 Hisse ara</b>
+<form id=ara><input id=kod list=kodlar placeholder="Hisse kodu, ör. THYAO" autocomplete=off>
+<datalist id=kodlar>SECENEKLER</datalist><button>Göster</button></form><div id=sonuc></div></div>
+<script>
+document.getElementById('ara').addEventListener('submit', async e => {
+  e.preventDefault();
+  const kod = document.getElementById('kod').value.trim().toLocaleUpperCase('en-US').replace(/İ/g, 'I');
+  const kutu = document.getElementById('sonuc');
+  if (!/^[A-Z0-9]+$/.test(kod)) { kutu.textContent = 'Hisse kodunu yazın.'; return; }
+  kutu.textContent = 'Aranıyor…';
+  try {
+    const cevap = await fetch('h/' + kod + '.html', {cache: 'no-cache'});
+    kutu.innerHTML = cevap.ok ? await cevap.text() : 'Bu kod için veri yok.';
+  } catch (hata) { kutu.textContent = 'Bağlantı hatası, tekrar deneyin.'; }
+});
+</script>"""
+
+
 def kart(sira, a):
     d, kod = a["d"], html.escape(a["kod"])
     degisim = (d["Close"].iloc[-1] / d["Close"].iloc[-2] - 1) * 100
@@ -291,7 +346,10 @@ def kart(sira, a):
     tehlike = ""
     if haber and any(re.search("tedbir|brüt takas|yasağ|yasak", b.replace("İ", "i").lower()) for b, _, _ in haber):
         tehlike = "<p class=t>⚠️ Haberlerde borsa tedbiri veya kısıtlama geçiyor. Riski yüksek.</p>"
-    if haber is None:
+    if haber is False:
+        adres = f"https://news.google.com/search?q={kod}+hisse&hl=tr&gl=TR&ceid=TR:tr"
+        liste = f"<li><a href='{adres}'>{kod} haberlerini aç</a></li>"
+    elif haber is None:
         liste = "<li>Haberler alınamadı.</li>"
     else:
         liste = "".join(
@@ -328,11 +386,14 @@ header{display:flex;align-items:center;gap:10px}h2{margin:0;font-size:22px}
 details{border-top:1px solid #263241;padding:10px 0 0;margin-top:10px}summary{cursor:pointer;font-weight:600}
 ul{padding:0;list-style:none}li{margin:10px 0;font-size:14px}li small{display:block}
 .o{display:flex;justify-content:space-between;gap:12px}
+table{width:100%;border-collapse:collapse;margin:10px 0;font-size:13px}td,th{padding:6px 2px;text-align:right;border-bottom:1px solid #263241}td:first-child,th:first-child{text-align:left}
+form{display:flex;gap:8px;margin-top:10px}input,button{font:inherit;border-radius:10px;border:1px solid #263241;padding:10px}input{flex:1;min-width:0;background:#0f151d;color:#e7e9ea;text-transform:uppercase}button{background:#2563eb;color:#fff;border:0}
+#sonuc article{margin-bottom:0}
 .u,.t{padding:12px;border-radius:12px;font-size:14px}.u{background:#3a2e0b;border:1px solid #a37f12;color:#ffe7a3}
 .t{background:#3b1418;border:1px solid #a3303a}"""
 
 
-def sayfa(adaylar, sinyal, hepsi, tarih, taranan):
+def sayfa(adaylar, sinyal, hepsi, tarih, taranan, vade, arama):
     def ozet(x):
         if len(x) == 0:
             return "veri yok"
@@ -349,6 +410,8 @@ def sayfa(adaylar, sinyal, hepsi, tarih, taranan):
 <style>{STIL}</style></head><body>
 <h1>📈 BIST Tarama</h1><small>Veri günü: {tarih} · {taranan} hisse tarandı</small>
 <div class=u><b>{baslik}</b><br><br>Bu kural: {ozet(sinyal)}<br>Kuralsız alım: {ozet(hepsi)}</div>
+{arama}
+{vade_tablosu(vade)}
 <div class=r><details style="border:0;margin:0;padding:0"><summary>Nasıl okunur?</summary><ul>
 <li><b>Puan çubuğu</b><small>Her yeşil parça sağlanan bir koşul. Yükselme ihtimali yüzdesi değildir.</small></li>
 <li><b>Zarar-kes</b><small>Fiyat buraya düşerse zararı büyütmeden çıkılacak seviye.</small></li>
@@ -373,16 +436,22 @@ def main():
     son_gun = gunler.mode().max()
     print("Son veri günü dağılımı:", gunler.value_counts().head().to_dict())
     adaylar, sinyaller, tumu = [], [], []
+    vadeler = {n: ([], []) for n in VADELER}
+    tum_kartlar = {}
     for kod, d in veriler.items():
         s, kurallar = hesapla(d)
         a, b = gecmis_test(d, s)
         sinyaller.append(a)
         tumu.append(b)
+        for n, (x, y) in vade_testi(d, s).items():
+            vadeler[n][0].append(x)
+            vadeler[n][1].append(y)
         son = s.iloc[-1]
-        if d.index[-1] >= son_gun and son["likit"]:
-            adaylar.append(dict(kod=kod, puan=int(son["puan"]), d=d, kapanis=son["kapanis"], gun=f"{d.index[-1]:%d.%m}",
+        tum_kartlar[kod] = bilgi = (dict(kod=kod, puan=int(son["puan"]), d=d, kapanis=son["kapanis"], gun=f"{d.index[-1]:%d.%m}",
                                 stop=son["stop"], hacim=son["hacim"],
-                                nedenler=[n for n, var in kurallar.iloc[-1].items() if var]))
+                                nedenler=[n for n, var in kurallar.iloc[-1].items() if var], likit=bool(son["likit"])))
+        if d.index[-1] >= son_gun and son["likit"]:
+            adaylar.append(bilgi)
     adaylar.sort(key=lambda x: (x["puan"], x["hacim"]), reverse=True)
     toplam = sum(a["puan"] >= MIN_PUAN for a in adaylar)
     secilen = adaylar[:10]
@@ -391,9 +460,16 @@ def main():
         a["rasyo"] = oranlar.get(a["kod"], {})
         a["haber"] = haberler(a["kod"])
     tarih = f"{son_gun:%d.%m.%Y} (güncellendi {datetime.now(ZoneInfo('Europe/Istanbul')):%d.%m %H:%M})"
-    os.makedirs("site", exist_ok=True)
+    os.makedirs("site/h", exist_ok=True)
+    for kod, a in tum_kartlar.items():
+        ek = "" if a["likit"] else "<p class=t>⚠️ İşlem hacmi düşük: alıp satmak zor olabilir.</p>"
+        kopya = dict(a, rasyo=oranlar.get(kod, {}), haber=a.get("haber", False))
+        with open(f"site/h/{kod}.html", "w", encoding="utf-8") as f:
+            f.write(ek + kart("🔍", kopya))
     with open("site/index.html", "w", encoding="utf-8") as f:
-        f.write(sayfa(secilen, pd.concat(sinyaller), pd.concat(tumu), tarih, len(veriler)))
+        f.write(sayfa(secilen, pd.concat(sinyaller), pd.concat(tumu), tarih, len(veriler),
+                     {n: (pd.concat(x), pd.concat(y)) for n, (x, y) in vadeler.items()},
+                     ARAMA.replace("SECENEKLER", "".join(f"<option value={k}>" for k in sorted(tum_kartlar)))))
     print(f"Tamam: {len(veriler)} hisse, {toplam} hisse koşulu sağlıyor")
 
 
