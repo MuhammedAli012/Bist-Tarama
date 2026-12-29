@@ -2,8 +2,12 @@
 import html
 import json
 import os
+import re
+import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 from datetime import datetime
+from email.utils import parsedate_to_datetime
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -71,6 +75,49 @@ def gecmis_test(d, s):
     return getiri[alinabilir & (s["puan"] >= MIN_PUAN)].dropna(), getiri[alinabilir].dropna()
 
 
+OLUMLU = r"\b(rekor|sözleşme|ihale|anlaşma|temettü|bedelsiz|geri alım|sipariş|yatırım teşviki|kâr artışı|kârını artır|tavan)"
+OLUMSUZ = r"\b(zarar(?!-)|ceza|soruşturma|iptal|tedbir|bedelli|iflas|konkordato|taban|sert düşüş|hisse satışı|devre kesici)"
+
+
+def etiket(baslik):
+    b = baslik.replace("İ", "i").replace("I", "ı").lower()
+    iyi, kotu = bool(re.search(OLUMLU, b)), bool(re.search(OLUMSUZ, b))
+    if iyi == kotu:
+        return "⚪"
+    return "🟢" if iyi else "🔴"
+
+
+def haberler(kod):
+    """Son 7 günün en yeni 4 başlığı. Alınamazsa None döner."""
+    adres = "https://news.google.com/rss/search?" + urllib.parse.urlencode(
+        {"q": f"{kod} hisse when:7d", "hl": "tr", "gl": "TR", "ceid": "TR:tr"})
+    try:
+        istek = urllib.request.Request(adres, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(istek, timeout=20) as cevap:
+            kok = ET.fromstring(cevap.read())
+        ogeler = sorted(kok.iter("item"), reverse=True,
+                        key=lambda o: parsedate_to_datetime(o.findtext("pubDate")))[:4]
+        return [(o.findtext("title"), o.findtext("link"),
+                 f"{parsedate_to_datetime(o.findtext('pubDate')):%d.%m}") for o in ogeler]
+    except Exception as hata:
+        print(f"Haber alınamadı ({kod}): {hata}")
+        return None
+
+
+def kart(sira, a):
+    if a["haber"] is None:
+        liste = "<li>Haberler alınamadı.</li>"
+    else:
+        liste = "".join(
+            f"<li>{etiket(b)} <a href='{html.escape(l)}'>{html.escape(b)}</a> <small>{t}</small></li>"
+            for b, l, t in a["haber"]) or "<li>Son 7 günde haber bulunamadı.</li>"
+    durum = "Koşulu sağlıyor" if a["puan"] >= MIN_PUAN else "Zayıf aday"
+    nedenler = "".join(f"<span>{html.escape(n)}</span>" for n in a["nedenler"]) or "<span>Kural yok</span>"
+    return (f"<div class=k><h2>{sira}. {html.escape(a['kod'])} <small>{a['puan']}/4 · {durum}</small></h2>"
+            f"<p><b>{a['kapanis']:.2f} TL</b> · Zarar-kes {a['stop']:.2f} TL</p>"
+            f"<p class=n>{nedenler}</p><ul>{liste}</ul></div>")
+
+
 def sayfa(adaylar, sinyal, hepsi, tarih, taranan):
     def ozet(x):
         if len(x) == 0:
@@ -82,20 +129,19 @@ def sayfa(adaylar, sinyal, hepsi, tarih, taranan):
     else:
         uyari = "DİKKAT: Kural geçmişte maliyet sonrası kazandırmadı. Bu listeye göre para yatırmayın."
 
-    satirlar = "".join(
-        f"<div class=k><h2>{html.escape(a['kod'])} <small>{a['puan']}/4</small></h2>"
-        f"<p>Kapanış {a['kapanis']:.2f} TL · Zarar-kes {a['stop']:.2f} TL</p>"
-        f"<p>{html.escape(', '.join(a['nedenler']))}</p>"
-        f"<a href='https://news.google.com/search?q={a['kod']}+hisse&hl=tr&gl=TR&ceid=TR:tr'>Haberleri oku</a></div>"
-        for a in adaylar) or "<p>Bugün koşulları sağlayan hisse yok.</p>"
+    satirlar = "".join(kart(i, a) for i, a in enumerate(adaylar, 1)) or "<p>Gösterilecek hisse yok.</p>"
 
     return f"""<!doctype html><html lang=tr><meta charset=utf-8>
 <meta name=viewport content="width=device-width,initial-scale=1"><title>BIST Tarama</title>
-<style>body{{font-family:system-ui;max-width:640px;margin:auto;padding:16px}}
-.k{{border:1px solid #ccc;border-radius:10px;padding:0 14px 12px;margin:10px 0}}
-.u{{background:#fff3cd;color:#000;padding:12px;border-radius:8px}}</style>
+<style>body{{font-family:system-ui;max-width:640px;margin:auto;padding:16px;background:#0f1419;color:#e7e9ea}}
+a{{color:#6cb6ff;text-decoration:none}}
+.k{{background:#1c232b;border-radius:14px;padding:2px 16px 6px;margin:14px 0}}
+.n span{{display:inline-block;background:#2d3a47;border-radius:99px;padding:3px 10px;margin:2px;font-size:13px}}
+ul{{padding:0;list-style:none}}li{{margin:8px 0;font-size:14px}}
+.u{{background:#fff3cd;color:#000;padding:12px;border-radius:10px}}</style>
 <h1>BIST Tarama</h1><p>Veri günü: {tarih} · Taranan: {taranan} hisse</p>
 <p class=u>{uyari}<br><br>Kural: {ozet(sinyal)}<br>Kıyas (tüm likit hisseler): {ozet(hepsi)}</p>
+<p>İzleme listesi (al emri değil). Haber işaretleri: 🟢 olumlu, 🔴 olumsuz, ⚪ belirsiz. Otomatik kelime eşleştirmesidir, yanılabilir; puana dahil değildir.</p>
 {satirlar}
 <p><small>Yatırım tavsiyesi değildir. Veriler ücretsiz kaynaklardan gelir, hatalı veya eksik olabilir.
 Test yalnızca bugün işlem gören hisseleri kapsadığı için sonuçlar olduğundan iyi görünebilir.</small></p></html>"""
@@ -114,16 +160,20 @@ def main():
         sinyaller.append(a)
         tumu.append(b)
         son = s.iloc[-1]
-        if d.index[-1] == son_gun and son["likit"] and son["puan"] >= MIN_PUAN:
+        if d.index[-1] == son_gun and son["likit"]:
             adaylar.append(dict(kod=kod, puan=int(son["puan"]), kapanis=son["kapanis"],
                                 stop=son["stop"], hacim=son["hacim"],
                                 nedenler=[n for n, var in kurallar.iloc[-1].items() if var]))
     adaylar.sort(key=lambda x: (x["puan"], x["hacim"]), reverse=True)
+    toplam = sum(a["puan"] >= MIN_PUAN for a in adaylar)
+    secilen = adaylar[:10]
+    for a in secilen:
+        a["haber"] = haberler(a["kod"])
     tarih = f"{son_gun:%d.%m.%Y} (güncellendi {datetime.now(ZoneInfo('Europe/Istanbul')):%d.%m %H:%M})"
     os.makedirs("site", exist_ok=True)
     with open("site/index.html", "w", encoding="utf-8") as f:
-        f.write(sayfa(adaylar[:10], pd.concat(sinyaller), pd.concat(tumu), tarih, len(veriler)))
-    print(f"Tamam: {len(veriler)} hisse, {len(adaylar)} aday")
+        f.write(sayfa(secilen, pd.concat(sinyaller), pd.concat(tumu), tarih, len(veriler)))
+    print(f"Tamam: {len(veriler)} hisse, {toplam} hisse koşulu sağlıyor")
 
 
 if __name__ == "__main__":
