@@ -446,7 +446,8 @@ def gunluk(veriler, son_gun, gun_sayisi=25):
                 sonuc = "<span>⏳ Sonuç henüz belli değil.</span>"
             else:
                 giris, stop = sonra["Open"].iloc[0], s.at[gun, "stop"]
-                parcalar = []
+                ertesi = (sonra["Close"].iloc[0] / d["Close"].iloc[i] - 1) * 100
+                parcalar = [f"<b class={'art' if ertesi > 0 else 'eks'}>Ertesi gün {ertesi:+.1f}%</b>"]
                 for n in (5, 10):
                     if len(sonra) >= n:
                         yuzde = (sonra["Close"].iloc[n - 1] / giris - 1) * 100
@@ -464,13 +465,15 @@ def gunluk(veriler, son_gun, gun_sayisi=25):
                     if yk >= s.at[gun, "hedef"]:
                         sonuc += f" · 🎯 {no}. gün hedef geldi"
                         break
+                if "🎯" in sonuc or "⛔" in sonuc:  # işlem kapandıysa bekleme yazısı gösterme
+                    sonuc = " · ".join(x for x in sonuc.split(" · ") if "⏳" not in x)
             metin = " ".join(yorum(d.iloc[:i + 1])[:3])
             satirlar += (f"<li><b>{html.escape(kod)}</b> · {puan}/4 · {d['Close'].iloc[i]:.2f} TL · 🎯 {s.at[gun, 'hedef']:.2f} · ⛔ {s.at[gun, 'stop']:.2f}"
                          f"<small>{metin}</small>{sonuc}</li>")
         bloklar += (f"<details{' open' if sira == 0 else ''}><summary>{gun:%d.%m.%Y} · {len(secim)} hisse"
                     f"</summary><ul>{satirlar or '<li>Koşulu sağlayan hisse yoktu.</li>'}</ul></details>")
     return ("<div class=r><b>📅 Günlük yorum defteri</b><br><small>Her günün en yüksek puanlı 5 hissesi. "
-            "Sonuçlar ertesi gün açılışta alındığı varsayımıyla, komisyonsuzdur. Geçmiş günler bugünkü "
+            "Ertesi gün: o günün kapanışına göre değişim. 5. ve 10. gün: ertesi açılışta alındığı varsayımıyla, komisyonsuz. Geçmiş günler bugünkü "
             "kural ve verilerle yeniden hesaplanır.</small>" + bloklar + "</div>")
 
 
@@ -537,8 +540,24 @@ ul{padding:0;list-style:none}li{margin:10px 0;font-size:14px}li small{display:bl
 table{width:100%;border-collapse:collapse;margin:10px 0;font-size:13px}td,th{padding:6px 2px;text-align:right;border-bottom:1px solid #263241}td:first-child,th:first-child{text-align:left}
 form{display:flex;gap:8px;margin-top:10px}input,button{font:inherit;border-radius:10px;border:1px solid #263241;padding:10px}input{flex:1;min-width:0;background:#0f151d;color:#e7e9ea;text-transform:uppercase}button{background:#2563eb;color:#fff;border:0}
 #sonuc article{margin-bottom:0}
+body{padding-bottom:90px}section[hidden]{display:none}
+nav{position:fixed;left:0;right:0;bottom:0;display:flex;background:#121922;border-top:1px solid #263241;padding:6px 0 calc(6px + env(safe-area-inset-bottom))}
+nav a{flex:1;display:flex;flex-direction:column;align-items:center;font-size:20px;color:#8b98a5}nav span{font-size:12px}nav a.secili{color:#6cb6ff;font-weight:700}
 .u,.t{padding:12px;border-radius:12px;font-size:14px}.u{background:#3a2e0b;border:1px solid #a37f12;color:#ffe7a3}
 .t{background:#3b1418;border:1px solid #a3303a}"""
+
+
+SEKME = """<script>
+function sekme() {
+  const kimlik = ['liste', 'ara-sayfa', 'defter', 'testler'];
+  const secili = kimlik.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'liste';
+  for (const k of kimlik) document.getElementById(k).hidden = k !== secili;
+  for (const a of document.querySelectorAll('nav a')) a.classList.toggle('secili', a.hash === '#' + secili);
+  window.scrollTo(0, 0);
+}
+addEventListener('hashchange', sekme);
+sekme();
+</script>"""
 
 
 def sayfa(adaylar, sinyal, hepsi, tarih, taranan, vade, arama, defter, yaris):
@@ -554,14 +573,12 @@ def sayfa(adaylar, sinyal, hepsi, tarih, taranan, vade, arama, defter, yaris):
     kartlar = "".join(kart(i, a) for i, a in enumerate(adaylar, 1)) or "<p>Gösterilecek hisse yok.</p>"
 
     return f"""<!doctype html><html lang=tr><head><meta charset=utf-8>
-<meta name=viewport content="width=device-width,initial-scale=1"><title>BIST Tarama</title>
+<meta name=viewport content="width=device-width,initial-scale=1"><meta name=theme-color content="#0b0f14"><meta name=apple-mobile-web-app-capable content=yes>
+<link rel=manifest href=manifest.json><title>BIST Tarama</title>
 <style>{STIL}</style></head><body>
 <h1>📈 BIST Tarama</h1><small>Veri günü: {tarih} · {taranan} hisse tarandı</small>
+<section id=liste>
 <div class=u><b>{baslik}</b><br><br>10 gün tutulsaydı<br>Bu kural: {ozet(sinyal)}<br>Kuralsız alım: {ozet(hepsi)}</div>
-{arama}
-{defter}
-{yaris}
-{vade_tablosu(vade)}
 <div class=r><details style="border:0;margin:0;padding:0"><summary>Nasıl okunur?</summary><ul>
 <li><b>Puan çubuğu</b><small>Her yeşil parça sağlanan bir koşul. Yükselme ihtimali yüzdesi değildir.</small></li>
 <li><b>🎯 Hedef / ⛔ Stop</b><small>Kâr alınacak ve zararı kesilecek fiyat. Hissenin oynaklığından hesaplanır; hedefe ulaşacağı anlamına gelmez. 10 günde ikisi de gelmezse kapanışta çıkılır.</small></li>
@@ -569,7 +586,13 @@ def sayfa(adaylar, sinyal, hepsi, tarih, taranan, vade, arama, defter, yaris):
 <li><b>Haber işaretleri</b><small>🟢 olumlu, 🔴 olumsuz, ⚪ belirsiz. Otomatiktir, yanılabilir.</small></li></ul></details></div>
 {kartlar}
 <p><small>Yatırım tavsiyesi değildir. Veriler ücretsiz kaynaklardan gelir, hatalı veya eksik olabilir.
-Test yalnızca bugün işlem gören hisseleri kapsadığı için sonuçlar olduğundan iyi görünebilir.</small></p></body></html>"""
+Test yalnızca bugün işlem gören hisseleri kapsadığı için sonuçlar olduğundan iyi görünebilir.</small></p></section>
+<section id=ara-sayfa>{arama}</section>
+<section id=defter>{defter}</section>
+<section id=testler>{yaris}
+{vade_tablosu(vade)}</section>
+<nav><a href="#liste">📋<span>Liste</span></a><a href="#ara-sayfa">🔍<span>Ara</span></a><a href="#defter">📅<span>Defter</span></a><a href="#testler">🏁<span>Testler</span></a></nav>
+{SEKME}</body></html>"""
 
 
 def main():
@@ -629,6 +652,9 @@ def main():
         kopya = dict(a, rasyo=oranlar.get(kod, {}), haber=a.get("haber", False))
         with open(f"site/h/{kod}.html", "w", encoding="utf-8") as f:
             f.write(ek + kart("🔍", kopya))
+    with open("site/manifest.json", "w", encoding="utf-8") as f:
+        json.dump({"name": "BIST Tarama", "short_name": "BIST", "start_url": "./", "display": "standalone",
+                   "background_color": "#0b0f14", "theme_color": "#0b0f14"}, f)
     with open("site/index.html", "w", encoding="utf-8") as f:
         f.write(sayfa(secilen, pd.concat(vadeler[10][0]), pd.concat(vadeler[10][1]), tarih, len(veriler),
                      {n: (pd.concat(x), pd.concat(y)) for n, (x, y) in vadeler.items()},
