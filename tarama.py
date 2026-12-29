@@ -1,13 +1,14 @@
 """BIST taraması: her akşam aday hisseleri puanlar ve site/index.html üretir."""
 import html
+import json
 import os
+import urllib.request
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
 import yfinance as yf
-from tradingview_screener import Query
 
 MALIYET = 0.004        # al + sat toplam komisyon ve fiyat kayması (%0,4 varsayım)
 MIN_CIRO = 50_000_000  # 20 günlük ortanca günlük işlem hacmi (TL)
@@ -15,9 +16,13 @@ MIN_PUAN = 3           # 4 kuraldan en az kaçı sağlanmalı
 
 
 def hisse_listesi():
-    _, df = (Query().set_markets("turkey").select("name", "type")
-             .limit(2000).get_scanner_data())
-    return sorted(df.loc[df["type"] == "stock", "name"].unique())
+    istek = urllib.request.Request(
+        "https://scanner.tradingview.com/turkey/scan",
+        data=json.dumps({"columns": ["name", "type"], "range": [0, 2000]}).encode(),
+        headers={"Content-Type": "application/json", "User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(istek, timeout=30) as cevap:
+        satirlar = json.load(cevap)["data"]
+    return sorted({x["d"][0] for x in satirlar if x["d"][1] == "stock"})
 
 
 def fiyatlar(kodlar):
