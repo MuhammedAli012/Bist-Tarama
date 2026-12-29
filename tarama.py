@@ -138,28 +138,49 @@ def haberler(kod):
 
 
 def grafik(d):
-    """Son 60 günün fiyatı, ortalamaları, destek ve direnci (SVG)."""
+    """Son 60 günün mum grafiği, ortalamalar, destek/direnç ve hacim (SVG)."""
     c = d["Close"]
-    seriler = [(c, "#e7e9ea", 2), (c.rolling(20).mean(), "#f5a623", 1.3),
-               (c.rolling(50).mean(), "#4aa8ff", 1.3)]
-    seriler = [(x.iloc[-60:].to_numpy(), renk, kalin) for x, renk, kalin in seriler]
+    son = d.iloc[-60:]
+    o20 = c.rolling(20).mean().iloc[-60:].to_numpy()
+    o50 = c.rolling(50).mean().iloc[-60:].to_numpy()
     destek, direnc = d["Low"].iloc[-21:-1].min(), d["High"].iloc[-21:-1].max()
-    tum = np.concatenate([x for x, _, _ in seriler] + [[destek, direnc]])
-    alt, ust = np.nanmin(tum), np.nanmax(tum)
-    n = len(seriler[0][0])
+    degerler = np.concatenate([son["Low"], son["High"], o20, o50])
+    alt, ust = np.nanmin(degerler), np.nanmax(degerler)
+    n = len(son)
+    en, adim = 350, 350 / n
+
+    def x(i):
+        return i * adim + adim / 2
 
     def y(v):
-        return 150 - (v - alt) / ((ust - alt) or 1) * 140
+        return 220 - (v - alt) / ((ust - alt) or 1) * 210
 
-    ic = "".join(
-        f"<line x1=0 x2=300 y1={y(v):.1f} y2={y(v):.1f} stroke='{renk}' stroke-dasharray='4 4'/>"
-        for v, renk in ((direnc, "#ff6b6b"), (destek, "#3ddc84")))
-    for x, renk, kalin in seriler:
-        noktalar = " ".join(f"{i * 300 / (n - 1):.1f},{y(v):.1f}" for i, v in enumerate(x) if not np.isnan(v))
-        ic += f"<polyline points='{noktalar}' fill=none stroke='{renk}' stroke-width={kalin} />"
-    return (f"<svg viewBox='0 0 300 160' width=100%>{ic}</svg>"
-            "<p><small>Beyaz: fiyat · Turuncu: 20 gün ort. · Mavi: 50 gün ort. · "
-            "Kesikli kırmızı: direnç · Kesikli yeşil: destek</small></p>")
+    ic = ""
+    for i in range(4):  # yatay çizgiler ve fiyat ekseni
+        v = alt + (ust - alt) * i / 3
+        ic += (f"<line x1=0 x2={en} y1={y(v):.1f} y2={y(v):.1f} stroke='#263241'/>"
+               f"<text x=398 y={y(v) + 3:.1f} text-anchor=end fill='#8b98a5' font-size=10>{v:.2f}</text>")
+    for v, renk, ad in ((direnc, "#ffb020", "Direnç"), (destek, "#b58cff", "Destek")):
+        ic += (f"<line x1=0 x2={en} y1={y(v):.1f} y2={y(v):.1f} stroke='{renk}' stroke-dasharray='5 4'/>"
+               f"<text x=2 y={y(v) - 3:.1f} fill='{renk}' font-size=10>{ad} {v:.2f}</text>")
+    azami = son["Volume"].max() or 1
+    for i, (o, h, l, k, v) in enumerate(son[["Open", "High", "Low", "Close", "Volume"]].to_numpy()):
+        renk = "#26c281" if k >= o else "#f0524f"
+        ic += (f"<line x1={x(i):.1f} x2={x(i):.1f} y1={y(h):.1f} y2={y(l):.1f} stroke='{renk}'/>"
+               f"<rect x={x(i) - adim * .35:.1f} y={y(max(o, k)):.1f} width={adim * .7:.1f} "
+               f"height={max(y(min(o, k)) - y(max(o, k)), 1):.1f} fill='{renk}'/>"
+               f"<rect x={x(i) - adim * .35:.1f} y={285 - v / azami * 45:.1f} width={adim * .7:.1f} "
+               f"height={v / azami * 45:.1f} fill='{renk}' opacity=.5 />")
+    for seri, renk in ((o20, "#f5d442"), (o50, "#4aa8ff")):
+        noktalar = " ".join(f"{x(i):.1f},{y(v):.1f}" for i, v in enumerate(seri) if not np.isnan(v))
+        ic += f"<polyline points='{noktalar}' fill=none stroke='{renk}' stroke-width=1.6 />"
+    for i, hiza in ((0, "start"), (n // 2, "middle"), (n - 1, "end")):
+        ic += (f"<text x={x(i):.1f} y=300 text-anchor={hiza} fill='#8b98a5' "
+               f"font-size=10>{son.index[i]:%d.%m}</text>")
+    ic += "<text x=0 y=237 fill='#8b98a5' font-size=10>Hacim</text>"
+    return (f"<svg viewBox='0 0 400 305' width=100%>{ic}</svg>"
+            "<p><small>Yeşil mum: gün yükselişle kapandı · Kırmızı: düşüşle · "
+            "Sarı çizgi: 20 gün ort. · Mavi: 50 gün ort.</small></p>")
 
 
 def yorum(d):
@@ -270,8 +291,34 @@ def tablo(satirlar):
         for ad, deger, ac in satirlar) + "</ul>"
 
 
+ARALIKLAR = {  # alan: (renk kuralı, açıklama)
+    "price_earnings_ttm": (lambda v: "🔴" if v <= 0 else "🟢" if v <= 10 else "🟡" if v <= 20 else "🔴",
+                           "🟢 0-10 ucuz · 🟡 10-20 orta · 🔴 20 üstü pahalı veya zarar"),
+    "price_book_fq": (lambda v: "🔴" if v <= 0 or v > 3 else "🟢" if v <= 1.5 else "🟡",
+                      "🟢 0-1,5 · 🟡 1,5-3 · 🔴 3 üstü veya eksi"),
+    "return_on_equity": (lambda v: "🟢" if v >= 30 else "🟡" if v >= 15 else "🔴",
+                         "🟢 30 üstü · 🟡 15-30 · 🔴 15 altı"),
+    "net_margin": (lambda v: "🟢" if v >= 10 else "🟡" if v >= 0 else "🔴",
+                   "🟢 10 üstü · 🟡 0-10 · 🔴 eksi (zarar)"),
+    "debt_to_equity": (lambda v: "🔴" if v < 0 or v > 2 else "🟢" if v <= 1 else "🟡",
+                       "🟢 0-1 · 🟡 1-2 · 🔴 2 üstü veya eksi"),
+    "current_ratio": (lambda v: "🔴" if v < 1 else "🟢" if 1.5 <= v <= 3 else "🟡",
+                      "🟢 1,5-3 · 🟡 1-1,5 veya 3 üstü · 🔴 1 altı"),
+}
+
+
 def temel(r):
-    return [(ad, "—" if r.get(alan) is None else f"{r[alan]:.2f}", ac) for alan, ad, ac in RASYOLAR]
+    satirlar = []
+    for alan, ad, aciklama in RASYOLAR:
+        v = r.get(alan)
+        renk, aralik = ARALIKLAR[alan]
+        satirlar.append((ad, "—" if v is None else f"{renk(v)} {v:.2f}", f"{aciklama}<br>{aralik}"))
+    return satirlar
+
+
+RASYO_NOTU = ("<p><small>Aralıklar genel kabullerdir, sektöre göre değişir. Bankalarda borç/özkaynak ve "
+              "cari oran anlamlı değildir. Yüksek enflasyon kârlılığı olduğundan iyi gösterebilir. "
+              "Yeşil, hissenin yükseleceği anlamına gelmez.</small></p>")
 
 
 VADELER = (1, 3, 5, 10, 20)  # işlem günü
@@ -366,7 +413,7 @@ def kart(sira, a):
 <div><small>Direnç (üst sınır)</small><b>{direnc:.2f}</b></div></div>
 {grafik(d)}
 <details><summary>Koşullar ne diyor?</summary><ul>{maddeler}</ul></details>
-<details><summary>Finansal rasyolar</summary>{tablo(temel(a.get('rasyo', {})))}</details>
+<details><summary>Finansal rasyolar</summary>{tablo(temel(a.get('rasyo', {})))}{RASYO_NOTU}</details>
 <details><summary>Teknik göstergeler</summary>{tablo(teknik(d))}</details>
 <details><summary>Grafik yorumu</summary><ul>{yorumlar}</ul></details>
 <details><summary>Haberler</summary><ul>{liste}</ul></details></article>"""
