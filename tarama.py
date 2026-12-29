@@ -208,6 +208,72 @@ ACIKLAMA = {
 }
 
 
+RASYOLAR = [  # (TradingView alanı, ad, açıklama)
+    ("price_earnings_ttm", "F/K", "Fiyatın yıllık hisse başı kâra oranı. Eksi veya boşsa kâr yoktur."),
+    ("price_book_fq", "PD/DD", "Piyasa değerinin özkaynağa oranı."),
+    ("return_on_equity", "Özsermaye kârlılığı (%)", "Ortakların parasıyla ne kadar kâr edildiği."),
+    ("net_margin", "Net kâr marjı (%)", "Satışın ne kadarı kâra dönüşüyor."),
+    ("debt_to_equity", "Borç / Özkaynak", "Yükseldikçe borç yükü artar."),
+    ("current_ratio", "Cari oran", "1'in altı kısa vadeli borç ödemede zorlanma işareti olabilir."),
+]
+
+
+def rasyolar():
+    """Alan alan çeker; biri alınamazsa diğerleri etkilenmez."""
+    sonuc = {}
+    for alan, _, _ in RASYOLAR:
+        try:
+            istek = urllib.request.Request(
+                "https://scanner.tradingview.com/turkey/scan",
+                data=json.dumps({"columns": ["name", alan], "range": [0, 2000]}).encode(),
+                headers={"Content-Type": "application/json", "User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(istek, timeout=30) as cevap:
+                for x in json.load(cevap)["data"]:
+                    sonuc.setdefault(x["d"][0], {})[alan] = x["d"][1]
+        except Exception as hata:
+            print(f"Rasyo alınamadı ({alan}): {hata}")
+    return sonuc
+
+
+def teknik(d):
+    c, h, l = d["Close"], d["High"], d["Low"]
+    son = c.iloc[-1]
+    satir = []
+
+    def ekle(ad, deger, aciklama):
+        satir.append((ad, "—" if pd.isna(deger) else f"{deger:.1f}", aciklama))
+
+    ekle("5 günlük değişim (%)", (son / c.iloc[-6] - 1) * 100, "Son bir haftalık hareket.")
+    ekle("20 günlük değişim (%)", (son / c.iloc[-21] - 1) * 100, "Son bir aylık hareket.")
+    o200 = c.rolling(200).mean().iloc[-1]
+    ekle("200 gün ort. uzaklık (%)", (son / o200 - 1) * 100, "Artıysa uzun vadeli ortalamanın üstünde.")
+    orta, sapma = c.rolling(20).mean().iloc[-1], c.rolling(20).std().iloc[-1]
+    ekle("Bollinger konumu (%)", (son - (orta - 2 * sapma)) / (4 * sapma) * 100 if sapma else np.nan,
+         "0 alt bant, 100 üst bant.")
+    dip, tepe = l.iloc[-14:].min(), h.iloc[-14:].max()
+    ekle("Stokastik", (son - dip) / (tepe - dip) * 100 if tepe > dip else np.nan,
+         "80 üstü aşırı alım, 20 altı aşırı satım sayılır.")
+    tr = pd.concat([h - l, (h - c.shift()).abs(), (l - c.shift()).abs()], axis=1).max(axis=1)
+    atr = tr.ewm(alpha=1 / 14, adjust=False).mean()
+    yukari, asagi = h.diff(), -l.diff()
+    arti = yukari.where((yukari > asagi) & (yukari > 0), 0).ewm(alpha=1 / 14, adjust=False).mean() / atr
+    eksi = asagi.where((asagi > yukari) & (asagi > 0), 0).ewm(alpha=1 / 14, adjust=False).mean() / atr
+    adx = (100 * (arti - eksi).abs() / (arti + eksi)).ewm(alpha=1 / 14, adjust=False).mean()
+    ekle("ADX (trend gücü)", adx.iloc[-1], "25 üstü güçlü trend; yönünü söylemez.")
+    ekle("Günlük oynaklık (%)", atr.iloc[-1] / son * 100, "Ortalama günlük fiyat aralığı. Yüksekse risk yüksek.")
+    return satir
+
+
+def tablo(satirlar):
+    return "<ul>" + "".join(
+        f"<li class=o><span><b>{ad}</b><small>{ac}</small></span><b>{deger}</b></li>"
+        for ad, deger, ac in satirlar) + "</ul>"
+
+
+def temel(r):
+    return [(ad, "—" if r.get(alan) is None else f"{r[alan]:.2f}", ac) for alan, ad, ac in RASYOLAR]
+
+
 def kart(sira, a):
     d, kod = a["d"], html.escape(a["kod"])
     degisim = (d["Close"].iloc[-1] / d["Close"].iloc[-2] - 1) * 100
@@ -242,6 +308,8 @@ def kart(sira, a):
 <div><small>Direnç (üst sınır)</small><b>{direnc:.2f}</b></div></div>
 {grafik(d)}
 <details><summary>Koşullar ne diyor?</summary><ul>{maddeler}</ul></details>
+<details><summary>Finansal rasyolar</summary>{tablo(temel(a.get('rasyo', {})))}</details>
+<details><summary>Teknik göstergeler</summary>{tablo(teknik(d))}</details>
 <details><summary>Grafik yorumu</summary><ul>{yorumlar}</ul></details>
 <details><summary>Haberler</summary><ul>{liste}</ul></details></article>"""
 
@@ -259,6 +327,7 @@ header{display:flex;align-items:center;gap:10px}h2{margin:0;font-size:22px}
 .sv div{background:#0f151d;border-radius:10px;padding:8px;display:flex;flex-direction:column;justify-content:space-between}.sv small{font-size:11px}
 details{border-top:1px solid #263241;padding:10px 0 0;margin-top:10px}summary{cursor:pointer;font-weight:600}
 ul{padding:0;list-style:none}li{margin:10px 0;font-size:14px}li small{display:block}
+.o{display:flex;justify-content:space-between;gap:12px}
 .u,.t{padding:12px;border-radius:12px;font-size:14px}.u{background:#3a2e0b;border:1px solid #a37f12;color:#ffe7a3}
 .t{background:#3b1418;border:1px solid #a3303a}"""
 
@@ -317,7 +386,9 @@ def main():
     adaylar.sort(key=lambda x: (x["puan"], x["hacim"]), reverse=True)
     toplam = sum(a["puan"] >= MIN_PUAN for a in adaylar)
     secilen = adaylar[:10]
+    oranlar = rasyolar()
     for a in secilen:
+        a["rasyo"] = oranlar.get(a["kod"], {})
         a["haber"] = haberler(a["kod"])
     tarih = f"{son_gun:%d.%m.%Y} (güncellendi {datetime.now(ZoneInfo('Europe/Istanbul')):%d.%m %H:%M})"
     os.makedirs("site", exist_ok=True)
