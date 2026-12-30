@@ -17,6 +17,9 @@ import yfinance as yf
 MALIYET = 0.004        # al + sat toplam komisyon ve fiyat kayması (%0,4 varsayım)
 MIN_CIRO = 50_000_000  # 20 günlük ortanca günlük işlem hacmi (TL)
 MAKS_BOSLUK = 0.02     # açılış, kapanışın %2'sinden yukarıdaysa alınmaz
+MAKS_OYNAKLIK = 0.07   # ortalama günlük aralık fiyatın %7'sini geçerse riskli
+MAKS_YUKSELIS = 0.40   # 20 günde %40'tan fazla yükselen riskli
+MAKS_RSI = 75
 MIN_PUAN = 3           # 4 kuraldan en az kaçı sağlanmalı
 
 
@@ -96,6 +99,8 @@ def hesapla(d):
     sonuc["hedef"] = c + 3 * atr  # stop mesafesinin 2 katı
     sonuc["hacim"] = hacim
     sonuc["likit"] = (c * v).rolling(20).median() >= MIN_CIRO
+    sonuc["oynaklik"] = atr / c
+    sonuc["riskli"] = (sonuc["oynaklik"] > MAKS_OYNAKLIK) | (c / c.shift(20) - 1 > MAKS_YUKSELIS) | (rsi > MAKS_RSI)
     return sonuc, kurallar
 
 
@@ -118,6 +123,24 @@ def etiket(baslik):
     if iyi == kotu:
         return "⚪"
     return "🟢" if iyi else "🔴"
+
+
+RISK_HABERI = r"tedbir|brüt takas|yasağ|yasak|kısıtlama|konkordato|iflas|soruşturma"
+
+
+def risk_haberi(kod):
+    """Son 30 günde hisseyle ilgili tedbir vb. başlık var mı? Kontrol edilemezse None."""
+    adres = "https://news.google.com/rss/search?" + urllib.parse.urlencode(
+        {"q": f"{kod} tedbir when:30d", "hl": "tr", "gl": "TR", "ceid": "TR:tr"})
+    try:
+        istek = urllib.request.Request(adres, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(istek, timeout=20) as cevap:
+            basliklar = [o.findtext("title") or "" for o in ET.fromstring(cevap.read()).iter("item")]
+    except Exception as hata:
+        print(f"Risk kontrolü yapılamadı ({kod}): {hata}")
+        return None
+    return any(re.search(rf"\b{kod}\b", b) and re.search(RISK_HABERI, b.replace("İ", "i").lower())
+               for b in basliklar)
 
 
 def haberler(kod):
@@ -436,8 +459,8 @@ def gunluk(veriler, son_gun, gun_sayisi=25):
     for sira, gun in enumerate(gunler):
         secim = []
         for kod, s in hesap.items():
-            if gun in s.index and s.at[gun, "likit"] and s.at[gun, "puan"] >= MIN_PUAN:
-                secim.append((s.at[gun, "puan"], s.at[gun, "hacim"], kod))
+            if gun in s.index and s.at[gun, "likit"] and not s.at[gun, "riskli"] and s.at[gun, "puan"] >= MIN_PUAN:
+                secim.append((s.at[gun, "puan"], -s.at[gun, "oynaklik"], kod))
         satirlar = ""
         for puan, _, kod in sorted(secim, reverse=True)[:5]:
             d, s = veriler[kod], hesap[kod]
@@ -499,6 +522,10 @@ def kart(sira, a):
     tehlike = ""
     if haber and any(re.search("tedbir|brüt takas|yasağ|yasak", b.replace("İ", "i").lower()) for b, _, _ in haber):
         tehlike = "<p class=t>⚠️ Haberlerde borsa tedbiri veya kısıtlama geçiyor. Riski yüksek.</p>"
+    if a.get("riskli"):
+        tehlike += "<p class=t>⚠️ Riskli: çok oynak, çok hızlı yükselmiş veya aşırı alımda. Listeye alınmaz.</p>"
+    if a.get("kontrolsuz"):
+        tehlike += "<p class=t>⚠️ Tedbir haberi kontrolü yapılamadı.</p>"
     if haber is False:
         adres = f"https://news.google.com/search?q={kod}+hisse&hl=tr&gl=TR&ceid=TR:tr"
         liste = f"<li><a href='{adres}'>{kod} haberlerini aç</a></li>"
@@ -698,6 +725,7 @@ def sayfa(adaylar, sinyal, hepsi, tarih, taranan, vade, arama, defter, yaris):
 <li><b>🎯 Hedef / ⛔ Stop</b><small>Kâr alınacak ve zararı kesilecek fiyat. Hissenin oynaklığından hesaplanır; hedefe ulaşacağı anlamına gelmez. 10 günde ikisi de gelmezse kapanışta çıkılır.</small></li>
 <li><b>Destek / Direnç</b><small>Son 20 günün en düşük ve en yüksek fiyatı.</small></li>
 <li><b>Haber işaretleri</b><small>🟢 olumlu, 🔴 olumsuz, ⚪ belirsiz. Otomatiktir, yanılabilir.</small></li></ul></details></div>
+<p><small>En güvenilirden aşağı sıralı: önce koşul puanı, eşitlikte daha az oynak olan. Riskli görünenler listede yok. Bu sıra kazanma ihtimali değildir.</small></p>
 {kartlar}
 <p><small>Yatırım tavsiyesi değildir. Veriler ücretsiz kaynaklardan gelir, hatalı veya eksik olabilir.
 Test yalnızca bugün işlem gören hisseleri kapsadığı için sonuçlar olduğundan iyi görünebilir.</small></p></section>
@@ -748,18 +776,26 @@ def main():
             vadeler[n][0].append(x)
             vadeler[n][1].append(y)
         son = s.iloc[-1]
-        tum_kartlar[kod] = bilgi = (dict(kod=kod, puan=int(son["puan"]), d=d, kapanis=son["kapanis"], gun=f"{d.index[-1]:%d.%m}",
+        tum_kartlar[kod] = bilgi = (dict(kod=kod, puan=int(son["puan"]), d=d, riskli=bool(son["riskli"]), oynaklik=float(son["oynaklik"]), kapanis=son["kapanis"], gun=f"{d.index[-1]:%d.%m}",
                                 stop=son["stop"], hedef=son["hedef"], hacim=son["hacim"],
                                 nedenler=[n for n, var in kurallar.iloc[-1].items() if var], likit=bool(son["likit"])))
         if d.index[-1] >= son_gun and son["likit"]:
             adaylar.append(bilgi)
-    adaylar.sort(key=lambda x: (x["puan"], x["hacim"]), reverse=True)
-    toplam = sum(a["puan"] >= MIN_PUAN for a in adaylar)
-    secilen = adaylar[:10]
+    # En güvenilirden aşağı: önce puan, eşitlikte daha az oynak olan
+    adaylar.sort(key=lambda x: (-x["puan"], x["oynaklik"]))
+    toplam = sum(a["puan"] >= MIN_PUAN and not a["riskli"] for a in adaylar)
     oranlar = rasyolar()
-    for a in secilen:
+    secilen = []
+    for a in (x for x in adaylar if not x["riskli"]):
+        sonuc = risk_haberi(a["kod"])
+        if sonuc:
+            continue
+        a["kontrolsuz"] = sonuc is None
         a["rasyo"] = oranlar.get(a["kod"], {})
         a["haber"] = haberler(a["kod"])
+        secilen.append(a)
+        if len(secilen) == 10:
+            break
     tarih = f"{son_gun:%d.%m.%Y} (güncellendi {datetime.now(ZoneInfo('Europe/Istanbul')):%d.%m %H:%M})"
     os.makedirs("site/h", exist_ok=True)
     for kod, a in tum_kartlar.items():
