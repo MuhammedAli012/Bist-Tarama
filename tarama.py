@@ -509,6 +509,12 @@ def kart(sira, a):
     destek, direnc = d["Low"].iloc[-21:-1].min(), d["High"].iloc[-21:-1].max()
     hedef_yuzde = (a["hedef"] / a["kapanis"] - 1) * 100
     stop_yuzde = (a["stop"] / a["kapanis"] - 1) * 100
+    adet = int(10000 // a["kapanis"])
+    komisyon = lambda satis: (satis + a["kapanis"]) * adet * MALIYET / 2
+    hedef_tl = (a["hedef"] - a["kapanis"]) * adet - komisyon(a["hedef"])
+    stop_tl = (a["stop"] - a["kapanis"]) * adet - komisyon(a["stop"])
+    tl_satiri = (f"<p>10.000 TL'lik alımda ({adet} lot):<br>🎯 Hedefte <b class=art>{hedef_tl:+,.0f} TL</b> · "
+                 f"⛔ Stopta <b class=eks>{stop_tl:+,.0f} TL</b></p>").replace(",", ".") if adet else ""
     saglanan = [n for n in ACIKLAMA if n in a["nedenler"]]
     eksik = [n for n in ACIKLAMA if n not in a["nedenler"]]
     ozet = f"4 koşuldan <b>{a['puan']}</b> tanesi sağlanıyor."
@@ -542,6 +548,7 @@ def kart(sira, a):
 <div class=cubuk>{''.join(f"<i class={'d' if i < a['puan'] else 'b'}></i>" for i in range(4))}</div>
 <p>{ozet}</p>{tehlike}
 <p>🛒 <b>En fazla alış: {a['kapanis'] * (1 + MAKS_BOSLUK):.2f} TL</b><br><small>Bunun üstündeyse peşinden koşma, işlemi pas geç.</small></p>
+{tl_satiri}
 <div class=sv><div><small>🎯 Hedef ({hedef_yuzde:+.1f}%)</small><b class=art>{a['hedef']:.2f}</b></div>
 <div><small>⛔ Stop ({stop_yuzde:+.1f}%)</small><b class=eks>{a['stop']:.2f}</b></div>
 <div><small>Destek (alt sınır)</small><b>{destek:.2f}</b></div>
@@ -624,11 +631,13 @@ kayıtlar da silinir. Fiyatlar anlık değildir: seans içinde en az 15 dakika g
         if (i.stop && f[0] <= i.stop) durum = '<p class=t>⛔ Son fiyat stop seviyesinde veya altında.</p>';
         else if (i.hedef && f[0] >= i.hedef) durum = '<p class=u>🎯 Son fiyat hedefe ulaştı.</p>';
       }
+      const olasi = (ad, x) => x ? `${ad}: <b class="${kar(i, x) >= 0 ? 'art' : 'eks'}">${tl(kar(i, x))}</b><br>` : '';
+      const tahmin = i.satis ? '' : '<p>' + olasi('🎯 Hedefte satarsan', i.hedef) + olasi('⛔ Stopta satarsan', i.stop) + '</p>';
       const kart = `<article><header><h2>${i.kod}</h2><div class=f>${k === null ? 'Fiyat yok' : renkli(k, y)}</div></header>
         <p>${i.lot} lot · Alış ${tl(i.alis)} · ${i.tarih.split('-').reverse().join('.')}<br>
         ${i.satis ? 'Satış ' + tl(i.satis) : 'Son fiyat ' + (f ? tl(f[0]) + ' (' + f[1] + ')' : '—')}<br>
         İşlem tutarı: alış ${tl(alisTutar)}${i.satis ? ' · satış ' + tl(satisTutar) : ''}<br>
-        ⛔ Stop ${i.stop ? tl(i.stop) : '—'} · 🎯 Hedef ${i.hedef ? tl(i.hedef) : '—'}</p>${durum}
+        ⛔ Stop ${i.stop ? tl(i.stop) : '—'} · 🎯 Hedef ${i.hedef ? tl(i.hedef) : '—'}</p>${tahmin}${durum}
         ${i.satis ? '' : `<button data-kapat="${no}">Sattım</button> `}<button class=gri data-duzenle="${no}">Düzenle</button> <button class=gri data-sil="${no}">Sil</button></article>`;
       if (i.satis) { kapali += kart; netKar += k; }
       else { acik += kart; if (k !== null) { acikKar += k; yatan += i.alis * i.lot; } }
