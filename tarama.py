@@ -22,8 +22,7 @@ MAKS_BOSLUK = 0.02     # açılış, kapanışın %2'sinden yukarıdaysa alınma
 MAKS_OYNAKLIK = 0.07   # ortalama günlük aralık fiyatın %7'sini geçerse riskli
 MAKS_YUKSELIS = 0.40   # 20 günde %40'tan fazla yükselen riskli
 MAKS_RSI = 75
-TAVAN = 0.09           # günlük yükseliş bunu geçtiyse tavanda sayılır, alınması zor
-MOMENTUM = 0.20        # son 60 işlem gününde en az bu kadar yükselmiş olmalı
+MIN_ODUL = 1.5         # hedefteki kazanç, stoptaki riskin en az bu kadar katı olmalı
 MIN_PUAN = 3           # 4 kuraldan en az kaçı sağlanmalı
 
 
@@ -102,13 +101,15 @@ def yontem_sonucu(d, s, stop, hedef):
         durum = durum.mask(d["High"].shift(-k) >= t["hedef"], 1)
         durum = durum.mask(d["Low"].shift(-k) <= t["stop"], -1)
         durum = durum.mask(acilis >= t["hedef"], 1)
-    x = pd.DataFrame({"getiri": getiri, "durum": durum.reindex(getiri.index)})
-    return x[t["sinyal"].reindex(getiri.index).astype(bool)]
+    x = pd.DataFrame({"getiri": getiri, "durum": durum.reindex(getiri.index),
+                      "odul": t["odul"].reindex(getiri.index)})
+    return x[t["puan"].reindex(getiri.index) >= MIN_PUAN]
 
 
-def yontem_tablosu(oynaklik, destek):
+def yontem_tablosu(eski, yeni):
     satirlar = ""
-    for ad, x in (("Oynaklık (kullanılan)", oynaklik), ("Destek/direnç", destek)):
+    for ad, x in (("Eski (oynaklık)", eski), ("Destek/direnç", yeni),
+                  ("Destek/direnç + eleme", yeni[yeni["odul"] >= MIN_ODUL])):
         if len(x) == 0:
             continue
         ort = x["getiri"].mean() * 100
@@ -116,8 +117,8 @@ def yontem_tablosu(oynaklik, destek):
                      f"<td>%{(x['durum'] == -1).mean() * 100:.0f}</td>"
                      f"<td class={'art' if ort > 0 else 'eks'}>{ort:+.2f}</td><td>{len(x)}</td></tr>")
     return ("<div class=r><b>🎯 Hedef/stop yöntemi (10 gün)</b><table><tr><th>Yöntem</th><th>Hedefe ulaşan</th>"
-            "<th>Stop olan</th><th>Ortalama %</th><th>İşlem</th></tr>" + satirlar + "</table><small>Momentum "
-            "sinyallerinin geçmiş sonucu, komisyon düşülmüş. Kalanlar 10. gün kapanışında satılmış sayılır.</small></div>")
+            "<th>Stop olan</th><th>Ortalama %</th><th>İşlem</th></tr>" + satirlar + "</table><small>Geçmişte koşulu "
+            "sağlayan sinyallerin sonucu, komisyon düşülmüş. Kalanlar 10. gün kapanışında satılmış sayılır.</small></div>")
 
 
 def hesapla(d):
@@ -139,10 +140,9 @@ def hesapla(d):
     sonuc = pd.DataFrame(index=d.index)
     sonuc["puan"] = kurallar.sum(axis=1)
     sonuc["kapanis"] = c
-    sonuc["stop"], sonuc["hedef"] = c - 1.5 * atr, c + 3 * atr
-    sonuc["sr_stop"], sonuc["sr_hedef"] = seviyeler(c, h, l, atr)  # karşılaştırma için
-    sonuc["degisim60"] = c / c.shift(60) - 1
-    sonuc["sinyal"] = (sonuc["degisim60"] > MOMENTUM) & (c > c.rolling(20).mean())
+    sonuc["eski_stop"], sonuc["eski_hedef"] = c - 1.5 * atr, c + 3 * atr  # karşılaştırma için
+    sonuc["stop"], sonuc["hedef"] = seviyeler(c, h, l, atr)
+    sonuc["odul"] = (sonuc["hedef"] - c) / (c - sonuc["stop"])
     sonuc["hacim"] = hacim
     sonuc["likit"] = (c * v).rolling(20).median() >= MIN_CIRO
     sonuc["oynaklik"] = atr / c
@@ -156,7 +156,7 @@ def gecmis_test(d, s):
     alinabilir = (acilis < d["Close"] * 1.095) & (acilis > s["stop"]) & s["likit"]
     cikis = pd.Series(np.where(dusuk <= s["stop"], s["stop"], kapanis), index=d.index)
     getiri = cikis / acilis - 1 - MALIYET
-    return getiri[alinabilir & s["sinyal"]].dropna(), getiri[alinabilir].dropna()
+    return getiri[alinabilir & (s["puan"] >= MIN_PUAN)].dropna(), getiri[alinabilir].dropna()
 
 
 OLUMLU = r"\b(rekor|sözleşme|ihale|anlaşma|temettü|bedelsiz|geri alım|sipariş|yatırım teşviki|kâr artışı|kârını artır|tavan)"
@@ -416,7 +416,7 @@ def vade_getirileri(d, s):
 
 
 def vade_testi(d, s):
-    return {n: (g[s["sinyal"].reindex(g.index).astype(bool)], g) for n, g in vade_getirileri(d, s).items()}
+    return {n: (g[s["puan"].reindex(g.index) >= MIN_PUAN], g) for n, g in vade_getirileri(d, s).items()}
 
 
 def kurallar_listesi(d, s, genislik):
@@ -430,12 +430,12 @@ def kurallar_listesi(d, s, genislik):
     hacim = v / v.shift().rolling(20).mean()
     piyasa = genislik.reindex(d.index) > 0.5
     return {
-        "Momentum (listede kullanılan)": s["sinyal"],
-        "Momentum, riskliler hariç": s["sinyal"] & ~s["riskli"],
-        "Eski kural (3/4)": s["puan"] >= MIN_PUAN,
+        "Şu anki kural (3/4)": s["puan"] >= MIN_PUAN,
+        "Şu anki kural + piyasa güçlü": (s["puan"] >= MIN_PUAN) & piyasa,
         "Düşen hissede tepki": (rsi < 35) & (c > o),
         "Yükselişte geri çekilme": (c > o200) & (rsi < 45),
         "Güçlü hacimli kırılım": (c > d["High"].shift().rolling(20).max()) & (hacim > 2) & (c > o50),
+        "Güçlü momentum": (c / c.shift(60) > 1.2) & (c > o20),
     }
 
 
@@ -505,10 +505,10 @@ def gunluk(veriler, son_gun, gun_sayisi=25):
     for sira, gun in enumerate(gunler):
         secim = []
         for kod, s in hesap.items():
-            if gun in s.index and s.at[gun, "likit"] and not s.at[gun, "riskli"] and s.at[gun, "sinyal"]:
-                secim.append((-s.at[gun, "oynaklik"], s.at[gun, "degisim60"], kod))
+            if gun in s.index and s.at[gun, "likit"] and not s.at[gun, "riskli"] and s.at[gun, "odul"] >= MIN_ODUL and s.at[gun, "puan"] >= MIN_PUAN:
+                secim.append((s.at[gun, "puan"], -s.at[gun, "oynaklik"], kod))
         satirlar = ""
-        for _, artis, kod in sorted(secim, reverse=True)[:5]:
+        for puan, _, kod in sorted(secim, reverse=True)[:5]:
             d, s = veriler[kod], hesap[kod]
             i = d.index.get_loc(gun)
             sonra = d.iloc[i + 1:]
@@ -540,43 +540,13 @@ def gunluk(veriler, son_gun, gun_sayisi=25):
                 if giris > d["Close"].iloc[i] * (1 + MAKS_BOSLUK):
                     sonuc = parcalar[0] + " · 🚫 Açılışta kaçtı, alınmadı"
             metin = " ".join(yorum(d.iloc[:i + 1])[:3])
-            satirlar += (f"<li><b>{html.escape(kod)}</b> · 60 günde {artis * 100:+.0f}% · {d['Close'].iloc[i]:.2f} TL · 🎯 {s.at[gun, 'hedef']:.2f} · ⛔ {s.at[gun, 'stop']:.2f}"
+            satirlar += (f"<li><b>{html.escape(kod)}</b> · {puan}/4 · {d['Close'].iloc[i]:.2f} TL · 🎯 {s.at[gun, 'hedef']:.2f} · ⛔ {s.at[gun, 'stop']:.2f}"
                          f"<small>{metin}</small>{sonuc}</li>")
         bloklar += (f"<details{' open' if sira == 0 else ''}><summary>{gun:%d.%m.%Y} · {len(secim)} hisse"
                     f"</summary><ul>{satirlar or '<li>Koşulu sağlayan hisse yoktu.</li>'}</ul></details>")
-    return ("<div class=r><b>📅 Günlük yorum defteri</b><br><small>Her gün momentum koşulunu sağlayan, en az oynak 5 hisse. "
+    return ("<div class=r><b>📅 Günlük yorum defteri</b><br><small>Her günün en yüksek puanlı 5 hissesi. "
             "Ertesi gün: o günün kapanışına göre değişim. 5. ve 10. gün: ertesi açılışta alındığı varsayımıyla, komisyonsuz. Geçmiş günler bugünkü "
             "kural ve verilerle yeniden hesaplanır.</small>" + bloklar + "</div>")
-
-
-def eleme_nedenleri(a):
-    d = a["d"]
-    c = d["Close"]
-    fark = c.diff()
-    art = fark.clip(lower=0).ewm(alpha=1 / 14, adjust=False).mean().iloc[-1]
-    az = (-fark.clip(upper=0)).ewm(alpha=1 / 14, adjust=False).mean().iloc[-1]
-    rsi = 100 * art / (art + az) if art + az else 50
-    nedenler = []
-    if c.iloc[-1] / c.iloc[-2] - 1 >= TAVAN:
-        nedenler.append(f"tavanda ({(c.iloc[-1] / c.iloc[-2] - 1) * 100:+.1f}%), alınması zor")
-    if a["oynaklik"] > MAKS_OYNAKLIK:
-        nedenler.append("çok oynak")
-    if c.iloc[-1] / c.iloc[-21] - 1 > MAKS_YUKSELIS:
-        nedenler.append(f"20 günde {(c.iloc[-1] / c.iloc[-21] - 1) * 100:+.0f}%")
-    if rsi > MAKS_RSI:
-        nedenler.append(f"aşırı alımda (RSI {rsi:.0f})")
-    return nedenler
-
-
-def elenen_listesi(elenenler):
-    if not elenenler:
-        return ""
-    satirlar = "".join(
-        f"<li><b>{html.escape(a['kod'])}</b> · {a['kapanis']:.2f} TL · 60 günde {a['degisim60'] * 100:+.0f}%"
-        f"<small>⚠️ {', '.join(n)}</small></li>" for a, n in elenenler)
-    return (f"<div class=r><details style='border:0;margin:0;padding:0'><summary>Elenen momentum hisseleri "
-            f"({len(elenenler)})</summary><small>Koşulu sağlıyor ama riskli veya alınması zor. Al önerisi değildir. "
-            f"Ayrıntı için Ara sekmesine kodu yazın.</small><ul>{satirlar}</ul></details></div>")
 
 
 def kart(sira, a):
@@ -592,11 +562,9 @@ def kart(sira, a):
                  f"⛔ Stopta <b class=eks>{stop_tl:+,.0f} TL</b></p>").replace(",", ".") if adet else ""
     saglanan = [n for n in ACIKLAMA if n in a["nedenler"]]
     eksik = [n for n in ACIKLAMA if n not in a["nedenler"]]
-    d60 = a["degisim60"] * 100
-    if a["sinyal"]:
-        ozet = f"✅ <b>Momentum var:</b> 60 günde {d60:+.0f}%, fiyat 20 günlük ortalamanın üstünde."
-    else:
-        ozet = f"❌ Momentum koşulu sağlanmıyor (60 günde {d60:+.0f}%; en az +{MOMENTUM * 100:.0f}% ve 20 günlük ortalama üstü gerekir)."
+    ozet = f"4 koşuldan <b>{a['puan']}</b> tanesi sağlanıyor."
+    if eksik:
+        ozet += " Eksik: " + ", ".join(eksik) + "."
     maddeler = "".join(
         f"<li class={'e' if n in saglanan else 'h'}><b>{'✅' if n in saglanan else '❌'} {ACIKLAMA[n][0]}</b>"
         f"<small>{ACIKLAMA[n][1]}</small></li>" for n in ACIKLAMA)
@@ -607,6 +575,8 @@ def kart(sira, a):
         tehlike = "<p class=t>⚠️ Haberlerde borsa tedbiri veya kısıtlama geçiyor. Riski yüksek.</p>"
     if a.get("riskli"):
         tehlike += "<p class=t>⚠️ Riskli: çok oynak, çok hızlı yükselmiş veya aşırı alımda. Listeye alınmaz.</p>"
+    if a["odul"] < MIN_ODUL:
+        tehlike += "<p class=t>⚠️ Hedefteki kazanç riske değmiyor. Listeye alınmaz.</p>"
     if a.get("kontrolsuz"):
         tehlike += "<p class=t>⚠️ Tedbir haberi kontrolü yapılamadı.</p>"
     if haber is False:
@@ -622,15 +592,17 @@ def kart(sira, a):
 
     return f"""<article><header><span class=no>{sira}</span><h2>{kod}</h2>
 <div class=f><b>{a['kapanis']:.2f} TL</b><span class={'art' if degisim >= 0 else 'eks'}>{degisim:+.2f}% · {a['gun']}</span></div></header>
+<div class=cubuk>{''.join(f"<i class={'d' if i < a['puan'] else 'b'}></i>" for i in range(4))}</div>
 <p>{ozet}</p>{tehlike}
 <p>🛒 <b>En fazla alış: {a['kapanis'] * (1 + MAKS_BOSLUK):.2f} TL</b><br><small>Bunun üstündeyse peşinden koşma, işlemi pas geç.</small></p>
 {tl_satiri}
+<p>⚖️ Kazanç / risk: <b class={'art' if a["odul"] >= MIN_ODUL else 'eks'}>{a["odul"]:.1f}</b></p>
 <div class=sv><div><small>🎯 Hedef ({hedef_yuzde:+.1f}%)</small><b class=art>{a['hedef']:.2f}</b></div>
 <div><small>⛔ Stop ({stop_yuzde:+.1f}%)</small><b class=eks>{a['stop']:.2f}</b></div>
 <div><small>Destek (alt sınır)</small><b>{destek:.2f}</b></div>
 <div><small>Direnç (üst sınır)</small><b>{direnc:.2f}</b></div></div>
 {grafik(d)}
-<details><summary>Diğer göstergeler (bilgi amaçlı)</summary><ul>{maddeler}</ul></details>
+<details><summary>Koşullar ne diyor?</summary><ul>{maddeler}</ul></details>
 <details><summary>Finansal rasyolar</summary>{tablo(temel(a.get('rasyo', {})))}{RASYO_NOTU}</details>
 <details><summary>Teknik göstergeler</summary>{tablo(teknik(d))}</details>
 <details><summary>Grafik yorumu</summary><ul>{yorumlar}</ul></details>
@@ -787,7 +759,7 @@ sekme();
 </script>"""
 
 
-def sayfa(adaylar, sinyal, hepsi, tarih, taranan, vade, arama, defter, yaris, elenen):
+def sayfa(adaylar, sinyal, hepsi, tarih, taranan, vade, arama, defter, yaris):
     def ozet(x):
         if len(x) == 0:
             return "veri yok"
@@ -807,13 +779,12 @@ def sayfa(adaylar, sinyal, hepsi, tarih, taranan, vade, arama, defter, yaris, el
 <section id=liste>
 <div class=u><b>{baslik}</b><br><br>10 gün tutulsaydı<br>Bu kural: {ozet(sinyal)}<br>Kuralsız alım: {ozet(hepsi)}</div>
 <div class=r><details style="border:0;margin:0;padding:0"><summary>Nasıl okunur?</summary><ul>
-<li><b>Momentum</b><small>Son 60 işlem gününde %20'den fazla yükselmiş ve 20 günlük ortalamasının üstünde olan hisse. Vade 10 gün.</small></li>
-<li><b>🎯 Hedef / ⛔ Stop</b><small>Stop, fiyatın 1,5 günlük ortalama hareket altı; hedef 3 katı üstü. Hedefe ulaşacağı anlamına gelmez. 10 günde ikisi de gelmezse kapanışta çıkılır.</small></li>
+<li><b>Puan çubuğu</b><small>Her yeşil parça sağlanan bir koşul. Yükselme ihtimali yüzdesi değildir.</small></li>
+<li><b>🎯 Hedef / ⛔ Stop</b><small>Stop, son 10 günün desteğinin biraz altı; hedef, üstteki en yakın direnç (yoksa oynaklığa göre). Kazanç/risk 1,5 altındaysa hisse listeye girmez. hedefe ulaşacağı anlamına gelmez. 10 günde ikisi de gelmezse kapanışta çıkılır.</small></li>
 <li><b>Destek / Direnç</b><small>Son 20 günün en düşük ve en yüksek fiyatı.</small></li>
 <li><b>Haber işaretleri</b><small>🟢 olumlu, 🔴 olumsuz, ⚪ belirsiz. Otomatiktir, yanılabilir.</small></li></ul></details></div>
-<p><small>En güvenilirden aşağı sıralı: momentum koşulunu sağlayanlar, daha az oynak olandan başlayarak. Riskli görünenler listede yok. Bu sıra kazanma ihtimali değildir.</small></p>
+<p><small>En güvenilirden aşağı sıralı: önce koşul puanı, eşitlikte daha az oynak olan. Riskli görünenler listede yok. Bu sıra kazanma ihtimali değildir.</small></p>
 {kartlar}
-{elenen}
 <p><small>Yatırım tavsiyesi değildir. Veriler ücretsiz kaynaklardan gelir, hatalı veya eksik olabilir.
 Test yalnızca bugün işlem gören hisseleri kapsadığı için sonuçlar olduğundan iyi görünebilir.</small></p></section>
 <section id=ara-sayfa>{arama}</section>
@@ -870,8 +841,8 @@ def main():
         a, b = gecmis_test(d, s)
         sinyaller.append(a)
         tumu.append(b)
-        eski_yontem.append(yontem_sonucu(d, s, "stop", "hedef"))
-        yeni_yontem.append(yontem_sonucu(d, s, "sr_stop", "sr_hedef"))
+        eski_yontem.append(yontem_sonucu(d, s, "eski_stop", "eski_hedef"))
+        yeni_yontem.append(yontem_sonucu(d, s, "stop", "hedef"))
         getiriler = vade_getirileri(d, s)
         for ad, maske in kurallar_listesi(d, s, genislik).items():
             for n in (5, 10):
@@ -883,31 +854,26 @@ def main():
             vadeler[n][0].append(x)
             vadeler[n][1].append(y)
         son = s.iloc[-1]
-        tum_kartlar[kod] = bilgi = (dict(kod=kod, sinyal=bool(son["sinyal"]), degisim60=float(son["degisim60"]), d=d, riskli=bool(son["riskli"]), oynaklik=float(son["oynaklik"]), kapanis=son["kapanis"], gun=f"{d.index[-1]:%d.%m}",
-                                stop=son["stop"], hedef=son["hedef"], hacim=son["hacim"],
+        tum_kartlar[kod] = bilgi = (dict(kod=kod, puan=int(son["puan"]), d=d, riskli=bool(son["riskli"]), oynaklik=float(son["oynaklik"]), kapanis=son["kapanis"], gun=f"{d.index[-1]:%d.%m}",
+                                stop=son["stop"], hedef=son["hedef"], odul=float(son["odul"]), hacim=son["hacim"],
                                 nedenler=[n for n, var in kurallar.iloc[-1].items() if var], likit=bool(son["likit"])))
         if d.index[-1] >= son_gun and son["likit"]:
             adaylar.append(bilgi)
-    # Yalnızca momentum koşulunu sağlayanlar; daha az oynak olan üstte
-    adaylar = sorted((a for a in adaylar if a["sinyal"]), key=lambda x: x["oynaklik"])
+    # En güvenilirden aşağı: önce puan, eşitlikte daha az oynak olan
+    adaylar.sort(key=lambda x: (-x["puan"], x["oynaklik"]))
+    toplam = sum(a["puan"] >= MIN_PUAN and not a["riskli"] and a["odul"] >= MIN_ODUL for a in adaylar)
     oranlar = rasyolar()
-    secilen, elenenler = [], []
-    for a in adaylar:
-        nedenler = eleme_nedenleri(a)
-        if nedenler or a["riskli"]:
-            elenenler.append((a, nedenler or ["riskli"]))
-            continue
-        if len(secilen) == 10:
-            continue
+    secilen = []
+    for a in (x for x in adaylar if not x["riskli"] and x["odul"] >= MIN_ODUL):
         sonuc = risk_haberi(a["kod"])
         if sonuc:
-            elenenler.append((a, ["haberlerde tedbir, yasak veya soruşturma geçiyor"]))
             continue
         a["kontrolsuz"] = sonuc is None
         a["rasyo"] = oranlar.get(a["kod"], {})
         a["haber"] = haberler(a["kod"])
         secilen.append(a)
-    toplam = len(secilen)
+        if len(secilen) == 10:
+            break
     tarih = f"{son_gun:%d.%m.%Y} (güncellendi {datetime.now(ZoneInfo('Europe/Istanbul')):%d.%m %H:%M})"
     simdi = datetime.now(ZoneInfo("Europe/Istanbul"))
     if son_gun.date() == simdi.date() and (simdi.hour, simdi.minute) < (18, 30):
@@ -936,8 +902,7 @@ def main():
                      gunluk(veriler, son_gun),
                      yaris_tablosu({a: {n: (pd.concat(x), pd.concat(y)) for n, (x, y) in v.items()}
                                     for a, v in yaris.items()}, sinir)
-                     + yontem_tablosu(pd.concat(eski_yontem), pd.concat(yeni_yontem)),
-                     elenen_listesi(elenenler)))
+                     + yontem_tablosu(pd.concat(eski_yontem), pd.concat(yeni_yontem))))
     print(f"Tamam: {len(veriler)} hisse, {toplam} hisse koşulu sağlıyor")
 
 
