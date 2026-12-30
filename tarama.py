@@ -3,6 +3,8 @@ import html
 import json
 import os
 import re
+import struct
+import zlib
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -771,7 +773,7 @@ def sayfa(adaylar, sinyal, hepsi, tarih, taranan, vade, arama, defter, yaris):
 
     return f"""<!doctype html><html lang=tr><head><meta charset=utf-8>
 <meta name=viewport content="width=device-width,initial-scale=1"><meta name=theme-color content="#0b0f14"><meta name=apple-mobile-web-app-capable content=yes>
-<link rel=manifest href=manifest.json><title>BIST Tarama</title>
+<link rel=manifest href=manifest.json><link rel=icon href=simge-192.png><link rel=apple-touch-icon href=simge-180.png><title>BIST Tarama</title>
 <style>{STIL}</style></head><body>
 <h1>📈 BIST Tarama</h1><small>Veri günü: {tarih} · {taranan} hisse tarandı</small>
 <section id=liste>
@@ -792,6 +794,23 @@ Test yalnızca bugün işlem gören hisseleri kapsadığı için sonuçlar oldu�
 {vade_tablosu(vade)}</section>
 <nav><a href="#liste">📋<span>Liste</span></a><a href="#ara-sayfa">🔍<span>Ara</span></a><a href="#portfoy">💼<span>Portföy</span></a><a href="#defter">📅<span>Defter</span></a><a href="#testler">🏁<span>Testler</span></a></nav>
 {SEKME}</body></html>"""
+
+
+def simge(boyut):
+    """Uygulama simgesi: koyu zemin üzerinde yükselen yeşil çubuklar (PNG)."""
+    zemin, yesil = bytes((11, 15, 20)), bytes((38, 194, 129))
+    cubuklar = [(0.22, 0.34, 0.58), (0.44, 0.56, 0.44), (0.66, 0.78, 0.24)]  # sol, sağ, üst
+    satirlar = b""
+    for y in range(boyut):
+        satirlar += b"\x00" + b"".join(
+            yesil if any(a <= x / boyut < b and u <= y / boyut < 0.76 for a, b, u in cubuklar) else zemin
+            for x in range(boyut))
+
+    def parca(tur, veri):
+        return struct.pack(">I", len(veri)) + tur + veri + struct.pack(">I", zlib.crc32(tur + veri))
+
+    return (b"\x89PNG\r\n\x1a\n" + parca(b"IHDR", struct.pack(">IIBBBBB", boyut, boyut, 8, 2, 0, 0, 0))
+            + parca(b"IDAT", zlib.compress(satirlar, 9)) + parca(b"IEND", b""))
 
 
 def main():
@@ -870,7 +889,12 @@ def main():
                    for k, a in tum_kartlar.items()}}, f, allow_nan=False)
     with open("site/manifest.json", "w", encoding="utf-8") as f:
         json.dump({"name": "BIST Tarama", "short_name": "BIST", "start_url": "./", "display": "standalone",
-                   "background_color": "#0b0f14", "theme_color": "#0b0f14"}, f)
+                   "background_color": "#0b0f14", "theme_color": "#0b0f14",
+                   "icons": [{"src": f"simge-{n}.png", "sizes": f"{n}x{n}", "type": "image/png",
+                              "purpose": "any maskable"} for n in (192, 512)]}, f)
+    for n in (180, 192, 512):
+        with open(f"site/simge-{n}.png", "wb") as f:
+            f.write(simge(n))
     with open("site/index.html", "w", encoding="utf-8") as f:
         f.write(sayfa(secilen, pd.concat(vadeler[10][0]), pd.concat(vadeler[10][1]), tarih, len(veriler),
                      {n: (pd.concat(x), pd.concat(y)) for n, (x, y) in vadeler.items()},
