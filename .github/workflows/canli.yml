@@ -1,0 +1,40 @@
+name: Canli Fiyat
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "*/15 7-15 * * 1-5"   # hafta içi 10:00-18:45 (Türkiye)
+permissions:
+  contents: write
+concurrency: canli
+jobs:
+  fiyat:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fiyatlari al ve kaydet
+        env:
+          TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          mkdir cikti && cd cikti
+          python3 - <<'PY'
+          import json, time, urllib.request
+          from datetime import datetime
+          from zoneinfo import ZoneInfo
+          istek = urllib.request.Request(
+              "https://scanner.tradingview.com/turkey/scan",
+              data=json.dumps({"columns": ["name", "close"], "range": [0, 2000]}).encode(),
+              headers={"Content-Type": "application/json", "User-Agent": "Mozilla/5.0"})
+          with urllib.request.urlopen(istek, timeout=30) as cevap:
+              veri = json.load(cevap)["data"]
+          fiyat = {x["d"][0]: x["d"][1] for x in veri if x["d"][1] is not None}
+          assert len(fiyat) > 100, "veri eksik"
+          zaman = datetime.now(ZoneInfo("Europe/Istanbul")).strftime("%d.%m %H:%M")
+          with open("fiyat.json", "w") as f:
+              json.dump({"an": int(time.time()), "zaman": zaman, "fiyat": fiyat}, f)
+          PY
+          git init -q -b canli
+          git config user.name "canli-fiyat"
+          git config user.email "actions@users.noreply.github.com"
+          git add fiyat.json
+          git commit -qm "fiyat"
+          git push -qf "https://x-access-token:${TOKEN}@github.com/${REPO}" canli
