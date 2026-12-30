@@ -24,6 +24,8 @@ MAKS_YUKSELIS = 0.40   # 20 günde %40'tan fazla yükselen riskli
 MAKS_RSI = 75
 MIN_ODUL = 1.5         # hedefteki kazanç, stoptaki riskin en az bu kadar katı olmalı
 MIN_PUAN = 3           # 4 kuraldan en az kaçı sağlanmalı
+LISTE_SAYISI = 5       # günlük listede en fazla kaç hisse
+GUCLU_PUAN = 4         # bu puandakilerin yanına yıldız konur
 
 
 def hisse_listesi():
@@ -505,10 +507,10 @@ def gunluk(veriler, son_gun, gun_sayisi=25):
     for sira, gun in enumerate(gunler):
         secim = []
         for kod, s in hesap.items():
-            if gun in s.index and s.at[gun, "likit"] and not s.at[gun, "riskli"] and s.at[gun, "odul"] >= MIN_ODUL and s.at[gun, "puan"] >= MIN_PUAN:
+            if gun in s.index and s.at[gun, "likit"] and not s.at[gun, "riskli"] and s.at[gun, "puan"] >= MIN_PUAN:
                 secim.append((s.at[gun, "puan"], -s.at[gun, "oynaklik"], kod))
         satirlar = ""
-        for puan, _, kod in sorted(secim, reverse=True)[:5]:
+        for puan, _, kod in sorted(secim, reverse=True)[:LISTE_SAYISI]:
             d, s = veriler[kod], hesap[kod]
             i = d.index.get_loc(gun)
             sonra = d.iloc[i + 1:]
@@ -540,11 +542,11 @@ def gunluk(veriler, son_gun, gun_sayisi=25):
                 if giris > d["Close"].iloc[i] * (1 + MAKS_BOSLUK):
                     sonuc = parcalar[0] + " · 🚫 Açılışta kaçtı, alınmadı"
             metin = " ".join(yorum(d.iloc[:i + 1])[:3])
-            satirlar += (f"<li><b>{html.escape(kod)}</b> · {puan}/4 · {d['Close'].iloc[i]:.2f} TL · 🎯 {s.at[gun, 'hedef']:.2f} · ⛔ {s.at[gun, 'stop']:.2f}"
+            satirlar += (f"<li><b>{html.escape(kod)}{' ⭐' if puan >= GUCLU_PUAN else ''}</b> · {puan}/4 · {d['Close'].iloc[i]:.2f} TL · 🎯 {s.at[gun, 'hedef']:.2f} · ⛔ {s.at[gun, 'stop']:.2f}"
                          f"<small>{metin}</small>{sonuc}</li>")
         bloklar += (f"<details{' open' if sira == 0 else ''}><summary>{gun:%d.%m.%Y} · {len(secim)} hisse"
                     f"</summary><ul>{satirlar or '<li>Koşulu sağlayan hisse yoktu.</li>'}</ul></details>")
-    return ("<div class=r><b>📅 Günlük yorum defteri</b><br><small>Her günün en yüksek puanlı 5 hissesi. "
+    return ("<div class=r><b>📅 Günlük yorum defteri</b><br><small>Her günün en yüksek puanlı 5 hissesi (⭐ = 4 koşulun 4'ü de sağlanmış). "
             "Ertesi gün: o günün kapanışına göre değişim. 5. ve 10. gün: ertesi açılışta alındığı varsayımıyla, komisyonsuz. Geçmiş günler bugünkü "
             "kural ve verilerle yeniden hesaplanır.</small>" + bloklar + "</div>")
 
@@ -576,7 +578,7 @@ def kart(sira, a):
     if a.get("riskli"):
         tehlike += "<p class=t>⚠️ Riskli: çok oynak, çok hızlı yükselmiş veya aşırı alımda. Listeye alınmaz.</p>"
     if a["odul"] < MIN_ODUL:
-        tehlike += "<p class=t>⚠️ Hedefteki kazanç riske değmiyor. Listeye alınmaz.</p>"
+        tehlike += "<p class=t>⚠️ Hedefteki kazanç, stoptaki riske göre düşük.</p>"
     if a.get("kontrolsuz"):
         tehlike += "<p class=t>⚠️ Tedbir haberi kontrolü yapılamadı.</p>"
     if haber is False:
@@ -590,23 +592,24 @@ def kart(sira, a):
             for b, l, t in haber) or "<li>Son 7 günde bu hisse için başlık bulunamadı.</li>"
     yorumlar = "".join(f"<li>{x}</li>" for x in yorum(d))
 
-    return f"""<article><header><span class=no>{sira}</span><h2>{kod}</h2>
+    return f"""<article><header><span class=no>{sira}</span><h2>{kod}{' ⭐' if a["puan"] >= GUCLU_PUAN else ''}</h2>
 <div class=f><b>{a['kapanis']:.2f} TL</b><span class={'art' if degisim >= 0 else 'eks'}>{degisim:+.2f}% · {a['gun']}</span></div></header>
 <div class=cubuk>{''.join(f"<i class={'d' if i < a['puan'] else 'b'}></i>" for i in range(4))}</div>
 <p>{ozet}</p>{tehlike}
 <p>🛒 <b>En fazla alış: {a['kapanis'] * (1 + MAKS_BOSLUK):.2f} TL</b><br><small>Bunun üstündeyse peşinden koşma, işlemi pas geç.</small></p>
+<div class=sv><div><small>🎯 Hedef ({hedef_yuzde:+.1f}%)</small><b class=art>{a['hedef']:.2f}</b></div>
+<div><small>⛔ Stop ({stop_yuzde:+.1f}%)</small><b class=eks>{a['stop']:.2f}</b></div></div>
+<details><summary>Ayrıntılar</summary>
 {tl_satiri}
 <p>⚖️ Kazanç / risk: <b class={'art' if a["odul"] >= MIN_ODUL else 'eks'}>{a["odul"]:.1f}</b></p>
-<div class=sv><div><small>🎯 Hedef ({hedef_yuzde:+.1f}%)</small><b class=art>{a['hedef']:.2f}</b></div>
-<div><small>⛔ Stop ({stop_yuzde:+.1f}%)</small><b class=eks>{a['stop']:.2f}</b></div>
-<div><small>Destek (alt sınır)</small><b>{destek:.2f}</b></div>
+<div class=sv><div><small>Destek (alt sınır)</small><b>{destek:.2f}</b></div>
 <div><small>Direnç (üst sınır)</small><b>{direnc:.2f}</b></div></div>
 {grafik(d)}
 <details><summary>Koşullar ne diyor?</summary><ul>{maddeler}</ul></details>
 <details><summary>Finansal rasyolar</summary>{tablo(temel(a.get('rasyo', {})))}{RASYO_NOTU}</details>
 <details><summary>Teknik göstergeler</summary>{tablo(teknik(d))}</details>
 <details><summary>Grafik yorumu</summary><ul>{yorumlar}</ul></details>
-<details><summary>Haberler</summary><ul>{liste}</ul></details></article>"""
+<details><summary>Haberler</summary><ul>{liste}</ul></details></details></article>"""
 
 
 STIL = """:root{color-scheme:dark}*{box-sizing:border-box}
@@ -660,11 +663,13 @@ kayıtlar da silinir. Fiyatlar anlık değildir: seans içinde en az 15 dakika g
   };
   const brut = (i, satis) => (satis - i.alis) * i.lot;
   const kar = brut;
+  const sayi = x => x.toLocaleString('tr-TR', {minimumFractionDigits: 2, maximumFractionDigits: 2});
   const renkli = (x, yuzde) => `<b class="${x >= 0 ? 'art' : 'eks'}">${tl(x)} (${yuzde >= 0 ? '+' : ''}${yuzde.toFixed(1)}%)</b>`;
   const bugun = () => new Date().toLocaleDateString('sv-SE');
   const son = kod => canli.fiyat && canli.fiyat[kod] && canli.an > (fiyat._an || 0)
     ? [canli.fiyat[kod], canli.zaman] : fiyat[kod];
   function ciz() {
+    const aylar = {};
     let acik = '', kapali = '', acikKar = 0, netKar = 0, yatan = 0, hacim = 0, ayHacim = 0, pozisyon = 0;
     const ay = bugun().slice(0, 7);
     liste.forEach((i, no) => {
@@ -688,12 +693,24 @@ kayıtlar da silinir. Fiyatlar anlık değildir: seans içinde en az 15 dakika g
         İşlem tutarı: alış ${tl(alisTutar)}${i.satis ? ' · satış ' + tl(satisTutar) : ''}<br>
         ⛔ Stop ${i.stop ? tl(i.stop) : '—'} · 🎯 Hedef ${i.hedef ? tl(i.hedef) : '—'}</p>${tahmin}${durum}
         ${i.satis ? '' : `<button data-kapat="${no}">Sattım</button> `}<button class=gri data-duzenle="${no}">Düzenle</button> <button class=gri data-sil="${no}">Sil</button></article>`;
-      if (i.satis) { kapali += kart; netKar += k; }
+      if (i.satis) {
+        const gun = i.satisTarih || i.tarih, m = aylar[gun.slice(0, 7)] ||= {adet: 0, kazanan: 0, kar: 0, maliyet: 0};
+        m.adet++; m.kazanan += k > 0 ? 1 : 0; m.kar += k; m.maliyet += alisTutar; netKar += k;
+        kapali += `<tr><td><b>${i.kod}</b><br><small>${gun.split('-').reverse().join('.')} · ${i.lot} lot</small></td>
+          <td>${sayi(i.alis)}<br>${sayi(i.satis)}</td><td class="${k >= 0 ? 'art' : 'eks'}">${sayi(k)}<br>${y >= 0 ? '+' : ''}${y.toFixed(1)}%</td>
+          <td><button class=gri data-duzenle="${no}" title="Düzenle">✏️</button> <button class=gri data-sil="${no}" title="Sil">🗑️</button></td></tr>`;
+      }
       else { acik += kart; if (k !== null) { acikKar += k; yatan += i.alis * i.lot; } }
     });
     $('ozet').innerHTML = `Açık işlemler: ${renkli(acikKar, yatan ? acikKar / yatan * 100 : 0)}<br>Kapanan işlemler toplamı: <b class="${netKar >= 0 ? 'art' : 'eks'}">${tl(netKar)}</b><hr>Toplam işlem hacmim: <b>${tl(hacim)}</b><br>Bu ayki işlem hacmim: <b>${tl(ayHacim)}</b><br>Açık pozisyon tutarı: <b>${tl(pozisyon)}</b>`;
     $('acik').innerHTML = acik || '<p>Açık işlem yok.</p>';
-    $('kapali').innerHTML = kapali ? '<h3>Kapanan işlemler</h3>' + kapali : '';
+    const aylik = Object.keys(aylar).sort().reverse().map(a => {
+      const m = aylar[a], ad = new Date(a + '-15').toLocaleDateString('tr-TR', {month: 'long', year: 'numeric'});
+      return `<tr><td>${ad}</td><td>${m.adet}</td><td>${m.kazanan} / ${m.adet - m.kazanan}</td>
+        <td class="${m.kar >= 0 ? 'art' : 'eks'}">${sayi(m.kar)}<br>${m.kar >= 0 ? '+' : ''}${(m.kar / m.maliyet * 100).toFixed(1)}%</td></tr>`;
+    }).join('');
+    $('kapali').innerHTML = kapali ? `<div class=r><b>📆 Aylık durum</b><table><tr><th>Ay</th><th>Satış</th><th>Kârlı / Diğer</th><th>Kâr/Zarar (TL)</th></tr>${aylik}</table></div>
+      <div class=r><b>Satılanlar</b><table><tr><th>Hisse</th><th>Alış<br>Satış</th><th>Kâr/Zarar (TL)</th><th></th></tr>${kapali}</table></div>` : '';
   }
   $('ekle').addEventListener('submit', e => {
     e.preventDefault();
@@ -769,7 +786,7 @@ def sayfa(adaylar, sinyal, hepsi, tarih, taranan, vade, arama, defter, yaris):
         baslik = "Kural geçmişte artıda, ama gelecek için garanti değil."
     else:
         baslik = "⚠️ Dikkat: Bu kural geçmişte para kaybettirdi. Listeye bakıp alım yapma."
-    kartlar = "".join(kart(i, a) for i, a in enumerate(adaylar, 1)) or "<p>Gösterilecek hisse yok.</p>"
+    kartlar = "".join(kart(i, a) for i, a in enumerate(adaylar, 1)) or "<p>Bugün koşulu sağlayan hisse yok.</p>"
 
     return f"""<!doctype html><html lang=tr><head><meta charset=utf-8>
 <meta name=viewport content="width=device-width,initial-scale=1"><meta name=theme-color content="#0b0f14"><meta name=apple-mobile-web-app-capable content=yes>
@@ -777,16 +794,18 @@ def sayfa(adaylar, sinyal, hepsi, tarih, taranan, vade, arama, defter, yaris):
 <style>{STIL}</style></head><body>
 <h1>📈 BIST Tarama</h1><small>Veri günü: {tarih} · {taranan} hisse tarandı</small>
 <section id=liste>
-<div class=u><b>{baslik}</b><br><br>10 gün tutulsaydı<br>Bu kural: {ozet(sinyal)}<br>Kuralsız alım: {ozet(hepsi)}</div>
 <div class=r><details style="border:0;margin:0;padding:0"><summary>Nasıl okunur?</summary><ul>
+<li><b>⭐ Yıldız</b><small>4 koşulun 4'ü de sağlanmış. Yükseleceği garanti değildir.</small></li>
 <li><b>Puan çubuğu</b><small>Her yeşil parça sağlanan bir koşul. Yükselme ihtimali yüzdesi değildir.</small></li>
-<li><b>🎯 Hedef / ⛔ Stop</b><small>Stop, son 10 günün desteğinin biraz altı; hedef, üstteki en yakın direnç (yoksa oynaklığa göre). Kazanç/risk 1,5 altındaysa hisse listeye girmez. hedefe ulaşacağı anlamına gelmez. 10 günde ikisi de gelmezse kapanışta çıkılır.</small></li>
+<li><b>🎯 Hedef / ⛔ Stop</b><small>Stop, son 10 günün desteğinin biraz altı; hedef, üstteki en yakın direnç (yoksa oynaklığa göre). Hedef, fiyatın oraya ulaşacağı anlamına gelmez. 10 günde ikisi de gelmezse kapanışta çıkılır.</small></li>
 <li><b>Destek / Direnç</b><small>Son 20 günün en düşük ve en yüksek fiyatı.</small></li>
 <li><b>Haber işaretleri</b><small>🟢 olumlu, 🔴 olumsuz, ⚪ belirsiz. Otomatiktir, yanılabilir.</small></li></ul></details></div>
-<p><small>En güvenilirden aşağı sıralı: önce koşul puanı, eşitlikte daha az oynak olan. Riskli görünenler listede yok. Bu sıra kazanma ihtimali değildir.</small></p>
+<p><small>Günün en fazla 5 hissesi (en az 3/4 koşul). Sıralama: önce koşul puanı, eşitlikte daha az oynak olan. Riskli görünenler listede yok. Bu sıra kazanma ihtimali değildir.</small></p>
 {kartlar}
 <p><small>Yatırım tavsiyesi değildir. Veriler ücretsiz kaynaklardan gelir, hatalı veya eksik olabilir.
-Test yalnızca bugün işlem gören hisseleri kapsadığı için sonuçlar olduğundan iyi görünebilir.</small></p></section>
+Test yalnızca bugün işlem gören hisseleri kapsadığı için sonuçlar olduğundan iyi görünebilir.</small></p>
+<div class=u><b>{baslik}</b><br><br>10 gün tutulsaydı<br>Bu kural: {ozet(sinyal)}<br>Kuralsız alım: {ozet(hepsi)}</div>
+</section>
 <section id=ara-sayfa>{arama}</section>
 <section id=portfoy>{PORTFOY.replace('KOMISYON', f'{MALIYET * 100:g}').replace('DEPO', os.environ.get('GITHUB_REPOSITORY', 'MuhammedAli012/Bist-Tarama'))}</section>
 <section id=defter>{defter}</section>
@@ -861,10 +880,10 @@ def main():
             adaylar.append(bilgi)
     # En güvenilirden aşağı: önce puan, eşitlikte daha az oynak olan
     adaylar.sort(key=lambda x: (-x["puan"], x["oynaklik"]))
-    toplam = sum(a["puan"] >= MIN_PUAN and not a["riskli"] and a["odul"] >= MIN_ODUL for a in adaylar)
+    toplam = sum(a["puan"] >= MIN_PUAN and not a["riskli"] for a in adaylar)
     oranlar = rasyolar()
     secilen = []
-    for a in (x for x in adaylar if not x["riskli"] and x["odul"] >= MIN_ODUL):
+    for a in (x for x in adaylar if not x["riskli"] and x["puan"] >= MIN_PUAN):
         sonuc = risk_haberi(a["kod"])
         if sonuc:
             continue
@@ -872,7 +891,7 @@ def main():
         a["rasyo"] = oranlar.get(a["kod"], {})
         a["haber"] = haberler(a["kod"])
         secilen.append(a)
-        if len(secilen) == 10:
+        if len(secilen) == LISTE_SAYISI:
             break
     tarih = f"{son_gun:%d.%m.%Y} (güncellendi {datetime.now(ZoneInfo('Europe/Istanbul')):%d.%m %H:%M})"
     simdi = datetime.now(ZoneInfo("Europe/Istanbul"))
