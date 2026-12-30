@@ -560,16 +560,17 @@ PORTFOY = r"""<div class=r><b>💼 İşlem ekle</b>
 <input id=ptarih type=date required>
 <input id=pstop type=number step=0.01 min=0 placeholder="Stop (boşsa otomatik)">
 <input id=phedef type=number step=0.01 min=0 placeholder="Hedef (boşsa otomatik)">
-<button>Kaydet</button></form><p id=pmesaj></p></div>
-<div id=ozet class=r></div><div id=acik></div><div id=kapali></div>
+<input id=psatis type=number step=0.01 min=0.01 placeholder="Satış fiyatı (TL)" hidden>
+<button>Kaydet</button><button type=button id=pvazgec class=gri hidden>Vazgeç</button></form><p id=pmesaj></p></div>
+<p id=pzaman><small></small></p><div id=ozet class=r></div><div id=acik></div><div id=kapali></div>
 <p><small>Kayıtlar yalnızca bu cihazın bu tarayıcısında tutulur, başkası göremez. Tarayıcı verilerini silersen
-kayıtlar da silinir. Fiyatlar anlık değil, son taramadaki kapanıştır. Komisyon al-sat toplam %KOMISYON varsayıldı.</small></p>
+kayıtlar da silinir. Fiyatlar anlık değildir: seans içinde en az 15 dakika gecikmeli, bazen daha fazla. Stop emrini aracı kurumuna gir. Komisyon al-sat toplam %KOMISYON varsayıldı.</small></p>
 <script>
 (() => {
   const ANAHTAR = 'bist-islemler', ORAN = KOMISYON / 200;
   const $ = id => document.getElementById(id);
   const tl = x => x.toLocaleString('tr-TR', {minimumFractionDigits: 2, maximumFractionDigits: 2}) + ' TL';
-  let fiyat = {}, liste = [];
+  let fiyat = {}, canli = {}, liste = [], duzenlenen = null;
   try { liste = JSON.parse(localStorage.getItem(ANAHTAR)) || []; } catch (h) {}
   const sakla = () => {
     try { localStorage.setItem(ANAHTAR, JSON.stringify(liste)); }
@@ -577,25 +578,35 @@ kayıtlar da silinir. Fiyatlar anlık değil, son taramadaki kapanıştır. Komi
   };
   const kar = (i, satis) => (satis - i.alis) * i.lot - (satis + i.alis) * i.lot * ORAN;
   const renkli = (x, yuzde) => `<b class="${x >= 0 ? 'art' : 'eks'}">${tl(x)} (${yuzde >= 0 ? '+' : ''}${yuzde.toFixed(1)}%)</b>`;
+  const bugun = () => new Date().toLocaleDateString('sv-SE');
+  const son = kod => canli.fiyat && canli.fiyat[kod] && canli.an > (fiyat._an || 0)
+    ? [canli.fiyat[kod], canli.zaman] : fiyat[kod];
   function ciz() {
-    let acik = '', kapali = '', acikKar = 0, netKar = 0, yatan = 0;
+    let acik = '', kapali = '', acikKar = 0, netKar = 0, yatan = 0, hacim = 0, ayHacim = 0, pozisyon = 0;
+    const ay = bugun().slice(0, 7);
     liste.forEach((i, no) => {
-      const f = fiyat[i.kod], satis = i.satis || (f && f[0]);
+      const f = son(i.kod), satis = i.satis || (f && f[0]);
+      const alisTutar = i.alis * i.lot, satisTutar = i.satis ? i.satis * i.lot : 0;
+      hacim += alisTutar + satisTutar;
+      if (i.tarih.startsWith(ay)) ayHacim += alisTutar;
+      if ((i.satisTarih || i.tarih).startsWith(ay)) ayHacim += satisTutar;
+      if (!i.satis) pozisyon += alisTutar;
       const k = satis ? kar(i, satis) : null, y = satis ? k / (i.alis * i.lot) * 100 : 0;
       let durum = '';
       if (!i.satis && f) {
-        if (i.stop && f[0] <= i.stop) durum = '<p class=t>⛔ Kapanış stop seviyesinde veya altında.</p>';
-        else if (i.hedef && f[0] >= i.hedef) durum = '<p class=u>🎯 Kapanış hedefe ulaştı.</p>';
+        if (i.stop && f[0] <= i.stop) durum = '<p class=t>⛔ Son fiyat stop seviyesinde veya altında.</p>';
+        else if (i.hedef && f[0] >= i.hedef) durum = '<p class=u>🎯 Son fiyat hedefe ulaştı.</p>';
       }
       const kart = `<article><header><h2>${i.kod}</h2><div class=f>${k === null ? 'Fiyat yok' : renkli(k, y)}</div></header>
         <p>${i.lot} lot · Alış ${tl(i.alis)} · ${i.tarih.split('-').reverse().join('.')}<br>
-        ${i.satis ? 'Satış ' + tl(i.satis) : 'Son kapanış ' + (f ? tl(f[0]) + ' (' + f[1] + ')' : '—')}<br>
+        ${i.satis ? 'Satış ' + tl(i.satis) : 'Son fiyat ' + (f ? tl(f[0]) + ' (' + f[1] + ')' : '—')}<br>
+        İşlem tutarı: alış ${tl(alisTutar)}${i.satis ? ' · satış ' + tl(satisTutar) : ''}<br>
         ⛔ Stop ${i.stop ? tl(i.stop) : '—'} · 🎯 Hedef ${i.hedef ? tl(i.hedef) : '—'}</p>${durum}
-        ${i.satis ? '' : `<button data-kapat="${no}">Sattım</button> `}<button class=gri data-sil="${no}">Sil</button></article>`;
+        ${i.satis ? '' : `<button data-kapat="${no}">Sattım</button> `}<button class=gri data-duzenle="${no}">Düzenle</button> <button class=gri data-sil="${no}">Sil</button></article>`;
       if (i.satis) { kapali += kart; netKar += k; }
       else { acik += kart; if (k !== null) { acikKar += k; yatan += i.alis * i.lot; } }
     });
-    $('ozet').innerHTML = `Açık işlemler: ${renkli(acikKar, yatan ? acikKar / yatan * 100 : 0)}<br>Kapanan işlemler toplamı: <b class="${netKar >= 0 ? 'art' : 'eks'}">${tl(netKar)}</b>`;
+    $('ozet').innerHTML = `Açık işlemler: ${renkli(acikKar, yatan ? acikKar / yatan * 100 : 0)}<br>Kapanan işlemler toplamı: <b class="${netKar >= 0 ? 'art' : 'eks'}">${tl(netKar)}</b><hr>Toplam işlem hacmim: <b>${tl(hacim)}</b><br>Bu ayki işlem hacmim: <b>${tl(ayHacim)}</b><br>Açık pozisyon tutarı: <b>${tl(pozisyon)}</b>`;
     $('acik').innerHTML = acik || '<p>Açık işlem yok.</p>';
     $('kapali').innerHTML = kapali ? '<h3>Kapanan işlemler</h3>' + kapali : '';
   }
@@ -605,26 +616,47 @@ kayıtlar da silinir. Fiyatlar anlık değil, son taramadaki kapanıştır. Komi
     if (!/^[A-Z0-9]+$/.test(kod) || (Object.keys(fiyat).length && !fiyat[kod])) { $('pmesaj').textContent = 'Bu hisse kodu bulunamadı.'; return; }
     const f = fiyat[kod] || [];
     const otomatik = n => f[n] ? Math.round(+$('palis').value * f[n] / f[0] * 100) / 100 : 0;
-    liste.push({kod, alis: +$('palis').value, lot: +$('plot').value, tarih: $('ptarih').value,
-                stop: +$('pstop').value || otomatik(2), hedef: +$('phedef').value || otomatik(3)});
-    $('pmesaj').textContent = kod + ' kaydedildi.';
-    e.target.reset(); $('ptarih').valueAsDate = new Date(); sakla(); ciz();
+    const eski = duzenlenen === null ? {} : liste[duzenlenen];
+    const kayit = {...eski, kod, alis: +$('palis').value, lot: +$('plot').value, tarih: $('ptarih').value,
+                   stop: +$('pstop').value || otomatik(2), hedef: +$('phedef').value || otomatik(3)};
+    if (eski.satis) kayit.satis = +$('psatis').value || eski.satis;
+    if (duzenlenen === null) liste.push(kayit); else liste[duzenlenen] = kayit;
+    sakla(); bitir(); $('pmesaj').textContent = kod + ' kaydedildi.'; ciz();
   });
+  function bitir() {
+    duzenlenen = null; $('ekle').reset(); $('ptarih').value = bugun();
+    $('psatis').hidden = $('pvazgec').hidden = true; $('pmesaj').textContent = '';
+  }
+  $('pvazgec').addEventListener('click', bitir);
   $('portfoy').addEventListener('click', e => {
-    const {kapat, sil} = e.target.dataset;
+    const {kapat, sil, duzenle} = e.target.dataset;
+    if (duzenle !== undefined) {
+      const i = liste[duzenle];
+      bitir(); duzenlenen = +duzenle;
+      $('pkod').value = i.kod; $('palis').value = i.alis; $('plot').value = i.lot; $('ptarih').value = i.tarih;
+      $('pstop').value = i.stop || ''; $('phedef').value = i.hedef || ''; $('psatis').value = i.satis || '';
+      $('psatis').hidden = !i.satis; $('pvazgec').hidden = false;
+      $('pmesaj').textContent = i.kod + ' düzenleniyor.'; window.scrollTo(0, 0);
+      return;
+    }
     if (kapat !== undefined) {
       const v = prompt(liste[kapat].kod + ' satış fiyatı (TL):');
       const satis = v && +v.replace(',', '.');
       if (!(satis > 0)) return;
-      liste[kapat].satis = satis;
-    } else if (sil !== undefined && confirm('Bu kayıt silinsin mi?')) liste.splice(sil, 1);
+      liste[kapat].satis = satis; liste[kapat].satisTarih = bugun(); bitir();
+    } else if (sil !== undefined && confirm('Bu kayıt silinsin mi?')) { liste.splice(sil, 1); bitir(); }
     else return;
     sakla(); ciz();
   });
-  $('ptarih').valueAsDate = new Date();
-  ciz();
+  const canliAl = () => fetch('https://raw.githubusercontent.com/DEPO/canli/fiyat.json?t=' + Date.now(), {cache: 'no-store'})
+    .then(c => c.ok ? c.json() : Promise.reject()).then(v => {
+      canli = v; $('pzaman').textContent = 'Fiyat yenileme: ' + v.zaman + ' (gecikmeli veri)'; ciz();
+    }).catch(() => { if (!canli.zaman) $('pzaman').textContent = 'Seans içi fiyat henüz yok, akşam kapanışı gösteriliyor.'; });
+  bitir(); ciz();
   fetch('fiyat.json', {cache: 'no-cache'}).then(c => c.json()).then(v => { fiyat = v; ciz(); })
     .catch(() => { $('pmesaj').textContent = 'Fiyatlar alınamadı, sayfayı yenileyin.'; });
+  canliAl();
+  setInterval(canliAl, 5 * 60 * 1000);
 })();
 </script>"""
 
@@ -670,7 +702,7 @@ def sayfa(adaylar, sinyal, hepsi, tarih, taranan, vade, arama, defter, yaris):
 <p><small>Yatırım tavsiyesi değildir. Veriler ücretsiz kaynaklardan gelir, hatalı veya eksik olabilir.
 Test yalnızca bugün işlem gören hisseleri kapsadığı için sonuçlar olduğundan iyi görünebilir.</small></p></section>
 <section id=ara-sayfa>{arama}</section>
-<section id=portfoy>{PORTFOY.replace('KOMISYON', f'{MALIYET * 100:g}')}</section>
+<section id=portfoy>{PORTFOY.replace('KOMISYON', f'{MALIYET * 100:g}').replace('DEPO', os.environ.get('GITHUB_REPOSITORY', 'MuhammedAli012/Bist-Tarama'))}</section>
 <section id=defter>{defter}</section>
 <section id=testler>{yaris}
 {vade_tablosu(vade)}</section>
@@ -736,8 +768,8 @@ def main():
         with open(f"site/h/{kod}.html", "w", encoding="utf-8") as f:
             f.write(ek + kart("🔍", kopya))
     with open("site/fiyat.json", "w", encoding="utf-8") as f:
-        json.dump({k: [round(float(a["kapanis"]), 2), a["gun"], round(float(a["stop"]), 2), round(float(a["hedef"]), 2)]
-                   for k, a in tum_kartlar.items()}, f, allow_nan=False)
+        json.dump({"_an": int(datetime.now().timestamp()), **{k: [round(float(a["kapanis"]), 2), a["gun"], round(float(a["stop"]), 2), round(float(a["hedef"]), 2)]
+                   for k, a in tum_kartlar.items()}}, f, allow_nan=False)
     with open("site/manifest.json", "w", encoding="utf-8") as f:
         json.dump({"name": "BIST Tarama", "short_name": "BIST", "start_url": "./", "display": "standalone",
                    "background_color": "#0b0f14", "theme_color": "#0b0f14"}, f)
